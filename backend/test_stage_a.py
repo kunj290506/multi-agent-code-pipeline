@@ -17,11 +17,11 @@ sys.path.insert(0, BACKEND_DIR)
 
 import retrieval
 from dep_graph import build_dependency_graph
-from retrieval import hybrid_retrieve, index_project_for_retrieval
-from store import get_saved_embeddings, init_db
+from retrieval import QDRANT_AVAILABLE, hybrid_retrieve, index_project_for_retrieval
+from store import get_code_chunks, get_project_map, get_saved_embeddings, init_db
 
 
-async def _fake_embed_texts(texts, model="nomic-embed-text"):
+async def _fake_embed_texts(texts, model="nomic-embed-text", **kwargs):
     """Deterministic local 64-dim hashed token embedding for offline unit tests (no Ollama needed)."""
     dims = 64
     vectors = []
@@ -270,6 +270,112 @@ class StageATests(unittest.TestCase):
             self.assertNotIn("ledger/surcharge.py", files_ng)
         finally:
             shutil.rmtree(g_ws, ignore_errors=True)
+
+    def test_sqlite_project_map_qdrant_incremental_and_skip_rules(self):
+        """Phase 1: SQLite Tree-sitter map, Qdrant local mode, incremental re-index, and skip rules."""
+        # Add files that MUST be skipped: secrets, binaries, virtualenvs, build output, .git
+        for d in (".git", ".venv", "node_modules", "dist", "build"):
+            os.makedirs(os.path.join(self.ws, d), exist_ok=True)
+            with open(os.path.join(self.ws, d, "ignored.py"), "w", encoding="utf-8") as fh:
+                fh.write("def should_never_index():\n    return 1\n")
+
+        with open(os.path.join(self.ws, ".env"), "w", encoding="utf-8") as fh:
+            fh.write("API_SECRET=supersecret\n")
+        with open(os.path.join(self.ws, "private.pem"), "w", encoding="utf-8") as fh:
+            fh.write("-----BEGIN PRIVATE KEY-----\n")
+        with open(os.path.join(self.ws, "logo.png"), "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n\x00\x00")
+        with open(os.path.join(self.ws, "blob.py"), "wb") as fh:
+            fh.write(b"x = 1\x00\x00binary")
+
+        stats1 = _run_with_timeout(
+            index_project_for_retrieval(self.ws, db_path=self.db_path, use_embeddings=True),
+            timeout=10.0,
+        )
+        self.assertGreaterEqual(stats1["added_files"], 5)
+        self.assertGreaterEqual(stats1["skipped_files"], 4)
+        self.assertEqual(stats1["failed_files"], 0)
+        if QDRANT_AVAILABLE:
+            self.assertTrue(stats1["qdrant_used"])
+
+        pmap = get_project_map(self.ws, db_path=self.db_path)
+        mapped_files = {f["file_path"] for f in pmap["files"]}
+        self.assertIn("pricing/tax.py", mapped_files)
+        self.assertNotIn(".env", mapped_files)
+        self.assertNotIn("private.pem", mapped_files)
+        self.assertNotIn("blob.py", mapped_files)
+        self.assertFalse(any(p.startswith((".git/", ".venv/", "node_modules/", "dist/", "build/")) for p in mapped_files))
+
+        sym_names = {s["qualname"]: (s["start_line"], s["end_line"]) for s in pmap["symbols"]}
+        self.assertIn("TaxCalculator.compute_tax", sym_names)
+        self.assertGreater(sym_names["TaxCalculator.compute_tax"][1], sym_names["TaxCalculator.compute_tax"][0])
+
+        # Second pass: nothing changed -> 0 added/changed/deleted, all cached
+        stats2 = _run_with_timeout(
+            index_project_for_retrieval(self.ws, db_path=self.db_path, use_embeddings=True),
+            timeout=10.0,
+        )
+        self.assertEqual(stats2["added_files"], 0)
+        self.assertEqual(stats2["changed_files"], 0)
+        self.assertEqual(stats2["deleted_files"], 0)
+        self.assertEqual(stats2["embedded_files"], 0)
+        self.assertGreaterEqual(stats2["unchanged_files"], 5)
+
+        # Modify 1 file, add 1 file, delete 1 file -> only those 3 are processed
+        tax_p = os.path.join(self.ws, "pricing", "tax.py")
+        with open(tax_p, "a", encoding="utf-8") as fh:
+            fh.write("\ndef extra_tax_helper(v: float) -> float:\n    return v * 0.01\n")
+        os.utime(tax_p, (os.path.getmtime(tax_p) + 2, os.path.getmtime(tax_p) + 2))
+
+        with open(os.path.join(self.ws, "new_mod.py"), "w", encoding="utf-8") as fh:
+            fh.write("def brand_new_func():\n    return 42\n")
+        os.remove(os.path.join(self.ws, "pricing", "discount.py"))
+
+        stats3 = _run_with_timeout(
+            index_project_for_retrieval(self.ws, db_path=self.db_path, use_embeddings=True),
+            timeout=10.0,
+        )
+        self.assertEqual(stats3["added_files"], 1)
+        self.assertEqual(stats3["changed_files"], 1)
+        self.assertEqual(stats3["deleted_files"], 1)
+
+        pmap3 = get_project_map(self.ws, db_path=self.db_path)
+        syms3 = {s["qualname"] for s in pmap3["symbols"]}
+        self.assertIn("extra_tax_helper", syms3)
+        self.assertIn("brand_new_func", syms3)
+        self.assertNotIn("apply_discount", syms3)
+
+
+class StageARealOllamaSmokeTest(unittest.TestCase):
+    """Separate small smoke test using the real local Ollama nomic-embed-text model."""
+
+    def test_real_ollama_nomic_embed_text_smoke(self):
+        ws = tempfile.mkdtemp(prefix="stage_a_real_ollama_")
+        db_path = os.path.join(ws, "real_smoke.db")
+        init_db(db_path)
+        try:
+            with open(os.path.join(ws, "auth_utils.py"), "w", encoding="utf-8") as fh:
+                fh.write("def verify_jwt_signature(token: str) -> bool:\n    return token.startswith('jwt_')\n")
+            with open(os.path.join(ws, "math_utils.py"), "w", encoding="utf-8") as fh:
+                fh.write("def add_numbers(a: int, b: int) -> int:\n    return a + b\n")
+
+            res = _run_with_timeout(
+                hybrid_retrieve(
+                    ws,
+                    "Check JWT token signature verification",
+                    db_path=db_path,
+                    top_k=2,
+                    use_graph=True,
+                    use_embeddings=True,
+                ),
+                timeout=60.0,
+            )
+            self.assertTrue(res["embed_used"])
+            if QDRANT_AVAILABLE:
+                self.assertTrue(res["index_stats"]["qdrant_used"])
+            self.assertEqual(res["related_files"][0]["path"], "auth_utils.py")
+        finally:
+            shutil.rmtree(ws, ignore_errors=True)
 
 
 if __name__ == "__main__":

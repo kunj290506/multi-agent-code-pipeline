@@ -83,6 +83,41 @@ def get_db(db_path: str = DB_FILE) -> sqlite3.Connection:
             embedding_json TEXT NOT NULL,
             UNIQUE(workspace_path, file_path, chunk_index)
         );
+        CREATE TABLE IF NOT EXISTS project_files (
+            workspace_path TEXT NOT NULL DEFAULT '',
+            file_path TEXT NOT NULL,
+            mtime REAL NOT NULL,
+            size INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (workspace_path, file_path)
+        );
+        CREATE TABLE IF NOT EXISTS project_symbols (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_path TEXT NOT NULL DEFAULT '',
+            file_path TEXT NOT NULL,
+            name TEXT NOT NULL,
+            qualname TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            start_line INTEGER NOT NULL,
+            end_line INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS project_imports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_path TEXT NOT NULL DEFAULT '',
+            file_path TEXT NOT NULL,
+            raw_import TEXT NOT NULL,
+            resolved_file TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS project_calls (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_path TEXT NOT NULL DEFAULT '',
+            caller_file TEXT NOT NULL,
+            caller_qualname TEXT NOT NULL,
+            callee_name TEXT NOT NULL,
+            target_file TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_symbols_ws_file ON project_symbols(workspace_path, file_path);
+        CREATE INDEX IF NOT EXISTS idx_project_imports_ws_file ON project_imports(workspace_path, file_path);
+        CREATE INDEX IF NOT EXISTS idx_project_calls_ws_file ON project_calls(workspace_path, caller_file);
         """)
     with conn:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(backups)").fetchall()]
@@ -476,21 +511,115 @@ def get_saved_embeddings(workspace_path: str, db_path: str = DB_FILE) -> List[Di
 
 
 def prune_stale_index_entries(workspace_path: str, active_files: List[str], db_path: str = DB_FILE) -> int:
-    """Remove deleted or renamed files from code_index and embeddings_index."""
+    """Remove deleted or renamed files from code_index, embeddings_index, and project map tables."""
     ws_norm = os.path.realpath(workspace_path) if workspace_path else ""
     active_set = {f.replace("\\", "/") for f in active_files}
     conn = get_db(db_path)
     removed = 0
     with conn:
-        for table in ("code_index", "embeddings_index"):
-            rows = conn.execute(f"SELECT DISTINCT file_path FROM {table} WHERE workspace_path = ?", (ws_norm,)).fetchall()
+        for table, col in (
+            ("code_index", "file_path"),
+            ("embeddings_index", "file_path"),
+            ("project_files", "file_path"),
+            ("project_symbols", "file_path"),
+            ("project_imports", "file_path"),
+            ("project_calls", "caller_file"),
+        ):
+            rows = conn.execute(f"SELECT DISTINCT {col} FROM {table} WHERE workspace_path = ?", (ws_norm,)).fetchall()
             for r in rows:
-                fp = r["file_path"]
+                fp = r[col]
                 if fp not in active_set:
-                    conn.execute(f"DELETE FROM {table} WHERE workspace_path = ? AND file_path = ?", (ws_norm, fp))
+                    conn.execute(f"DELETE FROM {table} WHERE workspace_path = ? AND {col} = ?", (ws_norm, fp))
                     removed += 1
     conn.close()
     return removed
+
+
+def get_indexed_file_states(workspace_path: str, db_path: str = DB_FILE) -> Dict[str, Dict[str, Any]]:
+    """Return {file_path: {'mtime': float, 'size': int}} for all files tracked in project_files."""
+    ws_norm = os.path.realpath(workspace_path) if workspace_path else ""
+    conn = get_db(db_path)
+    rows = conn.execute(
+        "SELECT file_path, mtime, size FROM project_files WHERE workspace_path = ?",
+        (ws_norm,),
+    ).fetchall()
+    conn.close()
+    return {r["file_path"]: {"mtime": r["mtime"], "size": r["size"]} for r in rows}
+
+
+def upsert_project_file_state(
+    workspace_path: str,
+    file_path: str,
+    mtime: float,
+    size: int,
+    db_path: str = DB_FILE,
+) -> None:
+    ws_norm = os.path.realpath(workspace_path) if workspace_path else ""
+    conn = get_db(db_path)
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO project_files (workspace_path, file_path, mtime, size)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(workspace_path, file_path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size
+            """,
+            (ws_norm, file_path, mtime, size),
+        )
+    conn.close()
+
+
+def upsert_project_map_entries(
+    workspace_path: str,
+    file_path: str,
+    symbols: List[Dict[str, Any]],
+    imports: List[Dict[str, str]],
+    calls: List[Dict[str, str]],
+    db_path: str = DB_FILE,
+) -> None:
+    """Persist Tree-sitter symbols, imports, and calls for a single Python file in SQLite."""
+    ws_norm = os.path.realpath(workspace_path) if workspace_path else ""
+    conn = get_db(db_path)
+    with conn:
+        conn.execute("DELETE FROM project_symbols WHERE workspace_path = ? AND file_path = ?", (ws_norm, file_path))
+        conn.execute("DELETE FROM project_imports WHERE workspace_path = ? AND file_path = ?", (ws_norm, file_path))
+        conn.execute("DELETE FROM project_calls WHERE workspace_path = ? AND caller_file = ?", (ws_norm, file_path))
+        for sym in symbols:
+            conn.execute(
+                """
+                INSERT INTO project_symbols (workspace_path, file_path, name, qualname, kind, start_line, end_line)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (ws_norm, file_path, sym["name"], sym["qualname"], sym["kind"], sym["start_line"], sym["end_line"]),
+            )
+        for imp in imports:
+            conn.execute(
+                """
+                INSERT INTO project_imports (workspace_path, file_path, raw_import, resolved_file)
+                VALUES (?, ?, ?, ?)
+                """,
+                (ws_norm, file_path, imp["raw_import"], imp.get("resolved_file", "")),
+            )
+        for call in calls:
+            conn.execute(
+                """
+                INSERT INTO project_calls (workspace_path, caller_file, caller_qualname, callee_name, target_file)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (ws_norm, file_path, call["caller_qualname"], call["callee_name"], call.get("target_file", "")),
+            )
+    conn.close()
+
+
+def get_project_map(workspace_path: str, db_path: str = DB_FILE) -> Dict[str, Any]:
+    """Load the persisted Tree-sitter project map (files, symbols, imports, calls) from SQLite."""
+    ws_norm = os.path.realpath(workspace_path) if workspace_path else ""
+    conn = get_db(db_path)
+    files = [dict(r) for r in conn.execute("SELECT file_path, mtime, size FROM project_files WHERE workspace_path = ?", (ws_norm,)).fetchall()]
+    symbols = [dict(r) for r in conn.execute("SELECT file_path, name, qualname, kind, start_line, end_line FROM project_symbols WHERE workspace_path = ?", (ws_norm,)).fetchall()]
+    imports = [dict(r) for r in conn.execute("SELECT file_path, raw_import, resolved_file FROM project_imports WHERE workspace_path = ?", (ws_norm,)).fetchall()]
+    calls = [dict(r) for r in conn.execute("SELECT caller_file, caller_qualname, callee_name, target_file FROM project_calls WHERE workspace_path = ?", (ws_norm,)).fetchall()]
+    conn.close()
+    return {"files": files, "symbols": symbols, "imports": imports, "calls": calls}
 
 
 def search_keyword_index(

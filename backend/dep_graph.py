@@ -10,7 +10,11 @@ import tree_sitter_python as tspython
 from tree_sitter import Language, Node, Parser
 
 PY_LANGUAGE = Language(tspython.language())
-IGNORED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".pytest_cache", ".mypy_cache"}
+IGNORED_DIRS = {
+    ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", "env",
+    "dist", "build", "out", "target", ".next", ".nuxt", ".pytest_cache",
+    ".mypy_cache", ".ruff_cache", ".tox", ".eggs", "qdrant_local",
+}
 
 
 @dataclass
@@ -277,5 +281,61 @@ def build_dependency_graph(workspace_root: str) -> DependencyGraph:
                             "callee": callee,
                             "target_file": tgt_file,
                         })
+
+    return graph
+
+
+def sync_dependency_graph_to_sqlite(
+    workspace_root: str,
+    db_path: str,
+    changed_py_files: Optional[Set[str]] = None,
+) -> DependencyGraph:
+    """
+    Build or incrementally update the Tree-sitter Python map in SQLite.
+    When `changed_py_files` is provided, only those Python files have their SQLite map rows rewritten.
+    """
+    from store import upsert_project_map_entries
+
+    graph = build_dependency_graph(workspace_root)
+    call_edges_by_file: Dict[str, List[Dict[str, str]]] = {}
+    for edge in graph.call_edges:
+        call_edges_by_file.setdefault(edge["caller_file"], []).append({
+            "caller_qualname": edge["caller"],
+            "callee_name": edge["callee"],
+            "target_file": edge["target_file"],
+        })
+
+    for rel_p, fnode in graph.files.items():
+        if changed_py_files is not None and rel_p not in changed_py_files:
+            continue
+        symbols = [
+            {
+                "name": s.name,
+                "qualname": s.qualname,
+                "kind": s.kind,
+                "start_line": s.start_line,
+                "end_line": s.end_line,
+            }
+            for s in (fnode.classes + fnode.functions)
+        ]
+        imports = [
+            {"raw_import": imp, "resolved_file": ""}
+            for imp in fnode.imports
+        ] + [
+            {"raw_import": res, "resolved_file": res}
+            for res in sorted(fnode.resolved_imports)
+        ]
+        calls = call_edges_by_file.get(rel_p) or [
+            {"caller_qualname": caller, "callee_name": callee, "target_file": ""}
+            for caller, callee in fnode.calls
+        ]
+        upsert_project_map_entries(
+            workspace_path=workspace_root,
+            file_path=rel_p,
+            symbols=symbols,
+            imports=imports,
+            calls=calls,
+            db_path=db_path,
+        )
 
     return graph
