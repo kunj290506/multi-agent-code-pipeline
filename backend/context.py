@@ -7,8 +7,9 @@ from typing import Any, Dict, List, Optional, Set
 
 from llm import NUM_CTX, generate_single
 from prompts import SYSTEM_PROMPT
+from retrieval import hybrid_retrieve, select_functions_within_budget
 from safety import MAX_READ_BYTES, wrap_untrusted_data
-from store import search_keyword_index, upsert_code_chunks
+from store import DB_FILE, search_keyword_index, upsert_code_chunks
 
 KEY_CONFIG_FILES = {
     "package.json",
@@ -90,7 +91,7 @@ def extract_file_mentions(text: str, workspace_root: str) -> List[str]:
     return sorted(set(mentions))
 
 
-async def build_context(
+async def build_context_with_metadata(
     session_id: str,
     user_message: str,
     raw_history: List[Dict[str, Any]],
@@ -99,13 +100,16 @@ async def build_context(
     recently_read_files: Optional[List[str]] = None,
     num_ctx: int = NUM_CTX,
     response_headroom: int = 2048,
-) -> List[Dict[str, Any]]:
+    use_retrieval: bool = True,
+    db_path: str = DB_FILE,
+) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """
     Build prompt messages within token budget:
     1. System prompt with workspace summary
-    2. File context (@mentions and recently read files)
+    2. Budget-fitted retrieved functions (keyword + Qdrant + dependency neighbours) & @mentions
     3. Trimmed / summarized conversation history
     4. Current user prompt
+    Returns (messages, retrieval_metadata).
     """
     token_budget = num_ctx - response_headroom
     ws_summary = get_workspace_summary(workspace_root)
@@ -115,6 +119,9 @@ async def build_context(
         f"{ws_summary}\n"
         f"-------------------------"
     )
+
+    system_tokens = estimate_tokens(system_text)
+    user_tokens = estimate_tokens(user_message)
 
     # 1. Attached / Mentioned file snippets
     mentioned_files = extract_file_mentions(user_message, workspace_root)
@@ -127,7 +134,6 @@ async def build_context(
             try:
                 with open(f_abs, "r", encoding="utf-8", errors="replace") as fh:
                     lines = fh.readlines()
-                # Inject up to first 120 lines
                 snippet = "".join([f"{idx:3d} | {ln}" for idx, ln in enumerate(lines[:120], start=1)])
                 notice = f"\n... ({len(lines)-120} more lines omitted; use read_file for more)" if len(lines) > 120 else ""
                 wrapped = wrap_untrusted_data(snippet + notice, data_type="attached_file", source=f_rel)
@@ -135,14 +141,61 @@ async def build_context(
             except Exception:
                 pass
 
+    # 2. Hybrid retrieval (keyword + Qdrant + dependency neighbours) packed within remaining budget
+    retrieval_meta: Dict[str, Any] = {
+        "selected_files": [],
+        "selected_functions": [],
+        "affected_files": [],
+        "budget_info": {
+            "num_ctx": num_ctx,
+            "reserved_tokens": system_tokens + user_tokens + response_headroom,
+            "context_budget_tokens": max(256, token_budget - system_tokens - user_tokens),
+            "used_tokens": 0,
+        },
+    }
+    attached_tokens = estimate_tokens("\n\n".join(file_context_parts)) if file_context_parts else 0
+    if use_retrieval and workspace_root and os.path.isdir(workspace_root) and user_message.strip():
+        try:
+            ret = await hybrid_retrieve(
+                workspace_root,
+                user_message,
+                db_path=db_path,
+                top_k=8,
+                use_graph=True,
+                use_embeddings=True,
+            )
+            packed = select_functions_within_budget(
+                workspace_root=workspace_root,
+                query=user_message,
+                related_files=ret.get("related_files", []),
+                num_ctx=num_ctx,
+                instructions_tokens=system_tokens + user_tokens + attached_tokens,
+                reply_headroom=response_headroom,
+                db_path=db_path,
+            )
+            retrieval_meta = {
+                "selected_files": packed["selected_files"],
+                "selected_functions": [
+                    {k: v for k, v in fn.items() if k != "code"}
+                    for fn in packed["selected_functions"]
+                ],
+                "affected_files": ret.get("affected_files", []),
+                "budget_info": packed["budget_info"],
+                "elapsed_seconds": ret.get("elapsed_seconds", 0.0),
+            }
+            for fn in packed["selected_functions"]:
+                if fn["path"] in files_to_inject:
+                    continue
+                src_label = f"{fn['path']} :: {fn['qualname']} (L{fn['start_line']}-L{fn['end_line']}) [{', '.join(fn.get('reasons', []))}]"
+                file_context_parts.append(wrap_untrusted_data(fn["code"], data_type="retrieved_function", source=src_label))
+        except Exception:
+            pass
+
     file_context_msg = ""
     if file_context_parts:
-        file_context_msg = "Attached files and recently referenced code:\n" + "\n\n".join(file_context_parts)
+        file_context_msg = "Relevant functions and referenced code:\n" + "\n\n".join(file_context_parts)
 
-    system_tokens = estimate_tokens(system_text)
-    user_tokens = estimate_tokens(user_message)
     file_tokens = estimate_tokens(file_context_msg)
-
     remaining_budget = token_budget - (system_tokens + user_tokens + file_tokens)
 
     # Format history turns
@@ -155,12 +208,10 @@ async def build_context(
     # If history exceeds remaining budget, summarize older turns
     total_hist_tokens = sum(estimate_tokens(m["content"]) for m in formatted_history)
     if total_hist_tokens > remaining_budget and len(formatted_history) > 4:
-        # Keep last 4 turns verbatim
         verbatim_turns = formatted_history[-4:]
         older_turns = formatted_history[:-4]
         older_text = "\n".join([f"{m['role']}: {m['content'][:300]}" for m in older_turns])
 
-        # Summarize older turns
         summary_prompt = (
             "Summarize the following prior conversation between user and coding assistant in 3-4 sentences, "
             "focusing on what files were discussed, what changes were made, and current goals:\n\n"
@@ -174,7 +225,6 @@ async def build_context(
             {"role": "system", "content": f"Summary of earlier conversation:\n{summary}"}
         ] + verbatim_turns
 
-    # Assemble final message list
     messages: List[Dict[str, Any]] = [{"role": "system", "content": system_text}]
     if file_context_msg:
         messages.append({"role": "system", "content": file_context_msg})
@@ -182,6 +232,30 @@ async def build_context(
     messages.extend(formatted_history)
     messages.append({"role": "user", "content": user_message})
 
+    return messages, retrieval_meta
+
+
+async def build_context(
+    session_id: str,
+    user_message: str,
+    raw_history: List[Dict[str, Any]],
+    workspace_root: str,
+    model: str,
+    recently_read_files: Optional[List[str]] = None,
+    num_ctx: int = NUM_CTX,
+    response_headroom: int = 2048,
+) -> List[Dict[str, Any]]:
+    """Build prompt messages within token budget (wrapper returning messages list)."""
+    messages, _ = await build_context_with_metadata(
+        session_id=session_id,
+        user_message=user_message,
+        raw_history=raw_history,
+        workspace_root=workspace_root,
+        model=model,
+        recently_read_files=recently_read_files,
+        num_ctx=num_ctx,
+        response_headroom=response_headroom,
+    )
     return messages
 
 

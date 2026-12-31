@@ -120,9 +120,10 @@ def get_db(db_path: str = DB_FILE) -> sqlite3.Connection:
         CREATE INDEX IF NOT EXISTS idx_project_calls_ws_file ON project_calls(workspace_path, caller_file);
         """)
     with conn:
-        cols = [r[1] for r in conn.execute("PRAGMA table_info(backups)").fetchall()]
-        if "workspace_path" not in cols:
-            conn.execute("ALTER TABLE backups ADD COLUMN workspace_path TEXT NOT NULL DEFAULT ''")
+        for tbl in ("backups", "code_index", "embeddings_index"):
+            cols = [r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()]
+            if "workspace_path" not in cols:
+                conn.execute(f"ALTER TABLE {tbl} ADD COLUMN workspace_path TEXT NOT NULL DEFAULT ''")
     return conn
 
 
@@ -141,7 +142,7 @@ def create_session(
     session_id = str(uuid.uuid4())
     now = time.time()
     if not model:
-        model = os.environ.get("DEFAULT_MODEL", "inkling-2-mini")
+        model = os.environ.get("DEFAULT_MODEL", "qwen2.5:7b-instruct-q4_K_M")
     if not workspace_path:
         workspace_path = os.path.abspath(os.environ.get("WORKSPACE_DIR", "./workspace"))
     conn = get_db(db_path)

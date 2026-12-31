@@ -18,6 +18,7 @@ from store import (
     DB_FILE,
     get_code_chunks,
     get_indexed_file_states,
+    get_project_map,
     get_saved_embeddings,
     prune_stale_index_entries,
     upsert_code_chunks,
@@ -646,4 +647,156 @@ async def hybrid_retrieve(
         "graph": graph.to_dict() if graph else None,
         "index_stats": index_stats,
         "elapsed_seconds": round(time.perf_counter() - t0, 3),
+    }
+
+
+def select_functions_within_budget(
+    workspace_root: str,
+    query: str,
+    related_files: List[Dict[str, Any]],
+    num_ctx: int = 8192,
+    instructions_tokens: int = 1500,
+    reply_headroom: int = 2048,
+    db_path: str = DB_FILE,
+) -> Dict[str, Any]:
+    """
+    Select relevant functions/classes (with exact line ranges) from retrieved files
+    and pack them strictly within the NUM_CTX token budget, leaving room for instructions and reply.
+    """
+    ws_real = os.path.realpath(workspace_root)
+    reserved = max(0, instructions_tokens) + max(0, reply_headroom)
+    context_budget = max(256, num_ctx - reserved)
+    query_terms = _extract_query_terms(query)
+
+    pmap = get_project_map(ws_real, db_path=db_path)
+    symbols_by_file: Dict[str, List[Dict[str, Any]]] = {}
+    for sym in pmap.get("symbols", []):
+        symbols_by_file.setdefault(sym["file_path"], []).append(sym)
+
+    selected_functions: List[Dict[str, Any]] = []
+    selected_files_map: Dict[str, Dict[str, Any]] = {}
+    used_tokens = 0
+
+    for rf in related_files:
+        if used_tokens >= context_budget:
+            break
+        rel_p = rf.get("path", "")
+        if not rel_p:
+            continue
+        abs_p = os.path.realpath(os.path.join(ws_real, rel_p))
+        try:
+            if os.path.commonpath([ws_real, abs_p]) != ws_real or not os.path.isfile(abs_p):
+                continue
+            if os.path.getsize(abs_p) > MAX_READ_BYTES:
+                continue
+            with open(abs_p, "r", encoding="utf-8", errors="replace") as fh:
+                lines = fh.readlines()
+        except Exception:
+            continue
+
+        file_reasons = rf.get("reasons", [])
+        file_syms = symbols_by_file.get(rel_p, [])
+
+        if file_syms:
+            # Prefer specific functions/methods over outer class blocks when scoring
+            scored_syms: List[Tuple[float, Dict[str, Any]]] = []
+            for sym in file_syms:
+                s_start = max(1, int(sym["start_line"]))
+                s_end = min(len(lines), int(sym["end_line"]))
+                if s_end < s_start:
+                    continue
+                body_text = "".join(lines[s_start - 1:s_end])
+                low_q = sym["qualname"].lower()
+                low_b = body_text.lower()
+                sc = 0.2 if sym["kind"] == "function" else 0.05
+                for term in query_terms:
+                    if term in low_q:
+                        sc += 2.0
+                    if term in low_b:
+                        sc += 0.5
+                scored_syms.append((sc, sym))
+
+            scored_syms.sort(key=lambda item: (item[0], -(item[1]["end_line"] - item[1]["start_line"])), reverse=True)
+            covered_ranges: List[Tuple[int, int]] = []
+
+            for sym_score, sym in scored_syms:
+                if used_tokens >= context_budget:
+                    break
+                s_start = max(1, int(sym["start_line"]))
+                s_end = min(len(lines), int(sym["end_line"]))
+                # Skip outer class if its functions are already covered or if it overlaps heavily
+                if any(cs <= s_start and s_end <= ce for cs, ce in covered_ranges):
+                    continue
+                # Cap individual block to 120 lines to avoid one giant class eating the whole budget
+                capped_end = min(s_end, s_start + 119)
+                snippet_lines = [f"{ln_no:4d} | {lines[ln_no - 1]}" for ln_no in range(s_start, capped_end + 1)]
+                code_text = "".join(snippet_lines)
+                if capped_end < s_end:
+                    code_text += f"\n... ({s_end - capped_end} lines omitted)\n"
+                tok = max(1, len(code_text) // 4)
+                if used_tokens + tok > context_budget:
+                    continue
+                covered_ranges.append((s_start, capped_end))
+                used_tokens += tok
+                selected_functions.append({
+                    "path": rel_p,
+                    "qualname": sym["qualname"],
+                    "kind": sym["kind"],
+                    "start_line": s_start,
+                    "end_line": capped_end,
+                    "tokens": tok,
+                    "reasons": file_reasons,
+                    "code": code_text,
+                })
+                sf_entry = selected_files_map.setdefault(rel_p, {
+                    "path": rel_p,
+                    "score": rf.get("score", 0.0),
+                    "reasons": file_reasons,
+                    "functions": [],
+                })
+                sf_entry["functions"].append({
+                    "qualname": sym["qualname"],
+                    "kind": sym["kind"],
+                    "start_line": s_start,
+                    "end_line": capped_end,
+                    "tokens": tok,
+                })
+        else:
+            snippet = (rf.get("snippet") or "".join(lines[:60])).strip()
+            if not snippet:
+                continue
+            tok = max(1, len(snippet) // 4)
+            if used_tokens + tok > context_budget:
+                remaining_chars = (context_budget - used_tokens) * 4
+                if remaining_chars < 120:
+                    continue
+                snippet = snippet[:remaining_chars]
+                tok = max(1, len(snippet) // 4)
+            used_tokens += tok
+            selected_functions.append({
+                "path": rel_p,
+                "qualname": "<module>",
+                "kind": "snippet",
+                "start_line": 1,
+                "end_line": min(len(lines), 60),
+                "tokens": tok,
+                "reasons": file_reasons,
+                "code": snippet,
+            })
+            selected_files_map.setdefault(rel_p, {
+                "path": rel_p,
+                "score": rf.get("score", 0.0),
+                "reasons": file_reasons,
+                "functions": [{"qualname": "<module>", "kind": "snippet", "start_line": 1, "end_line": min(len(lines), 60), "tokens": tok}],
+            })
+
+    return {
+        "selected_functions": selected_functions,
+        "selected_files": list(selected_files_map.values()),
+        "budget_info": {
+            "num_ctx": num_ctx,
+            "reserved_tokens": reserved,
+            "context_budget_tokens": context_budget,
+            "used_tokens": used_tokens,
+        },
     }

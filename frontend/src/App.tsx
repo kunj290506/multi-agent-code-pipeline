@@ -20,12 +20,14 @@ import {
   loginUser,
   clearAuthToken,
   getPreviewUrl,
+  searchProjectContext,
 } from './api';
 import type {
   StepItem,
   HealthStatus,
   FileTreeNode,
   PreviewInfo,
+  RetrievalContextInfo,
 } from './api';
 import './index.css';
 
@@ -71,9 +73,9 @@ export default function App() {
 
   // Services & Models
   const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [models, setModels] = useState<string[]>(['qwen2.5-coder:3b', 'qwen2.5:7b-instruct-q4_K_M']);
+  const [models, setModels] = useState<string[]>(['qwen2.5:7b-instruct-q4_K_M']);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
-  const [selectedModel, setSelectedModel] = useState<string>('qwen2.5-coder:3b');
+  const [selectedModel, setSelectedModel] = useState<string>('qwen2.5:7b-instruct-q4_K_M');
   const modelInitRef = useRef<boolean>(false);
   const [autoApproveWrites, setAutoApproveWrites] = useState<boolean>(false);
   const [activeApproval, setActiveApproval] = useState<{ approval_id: string; tool: string; arguments: any; reason: string } | null>(null);
@@ -90,7 +92,10 @@ export default function App() {
   const [isMobileChatOpen, setIsMobileChatOpen] = useState<boolean>(false);
 
   // Center Studio Tabs & Live Preview State
-  const [activeTab, setActiveTab] = useState<'preview' | 'studio' | 'diffs' | 'terminal' | 'audit'>('studio');
+  const [activeTab, setActiveTab] = useState<'preview' | 'studio' | 'diffs' | 'terminal' | 'audit' | 'context'>('studio');
+  const [retrievalInfo, setRetrievalInfo] = useState<RetrievalContextInfo | null>(null);
+  const [retrievalQuery, setRetrievalQuery] = useState<string>('');
+  const [isSearchingContext, setIsSearchingContext] = useState<boolean>(false);
   const [currentFile, setCurrentFile] = useState<{ path: string; content: string } | null>(null);
   const [editorMode, setEditorMode] = useState<'view' | 'edit'>('view');
   const [saveFeedback, setSaveFeedback] = useState<string>('');
@@ -508,6 +513,9 @@ export default function App() {
     let changedFilesInTurn: string[] = [];
 
     streamAgentTurn(activeSessionId, promptToSend, {
+      onRetrieval: (data) => {
+        setRetrievalInfo(data);
+      },
       onToken: (tok) => {
         accumulatedText += tok;
         setStreamingToken(accumulatedText);
@@ -1071,6 +1079,12 @@ export default function App() {
             >
               Audit
             </button>
+            <button
+              className={`studio-tab ${activeTab === 'context' ? 'active' : ''}`}
+              onClick={() => setActiveTab('context')}
+            >
+              Context {retrievalInfo ? `(${retrievalInfo.selected_files.length})` : ''}
+            </button>
           </nav>
 
           <div className="studio-body">
@@ -1435,6 +1449,73 @@ export default function App() {
                   {terminalOutput || 'No terminal commands run yet.'}
                 </div>
               </>
+            )}
+
+            {/* Retrieved Context Tab */}
+            {activeTab === 'context' && (
+              <div style={{ padding: '16px', overflowY: 'auto', height: '100%' }}>
+                <div className="studio-toolbar" style={{ marginBottom: '12px', gap: '8px' }}>
+                  <input
+                    type="text"
+                    value={retrievalQuery}
+                    onChange={(e) => setRetrievalQuery(e.target.value)}
+                    placeholder="Search project context (keyword + Qdrant + dependency graph)..."
+                    style={{ flex: 1, padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
+                  />
+                  <button
+                    className="btn-primary btn-sm"
+                    disabled={isSearchingContext || !retrievalQuery.trim()}
+                    onClick={async () => {
+                      setIsSearchingContext(true);
+                      try {
+                        const res = await searchProjectContext({ query: retrievalQuery.trim() });
+                        setRetrievalInfo(res);
+                      } catch (err: any) {
+                        setSessionError(err?.message || 'Context search failed');
+                      } finally {
+                        setIsSearchingContext(false);
+                      }
+                    }}
+                  >
+                    {isSearchingContext ? 'Searching...' : 'Search'}
+                  </button>
+                </div>
+
+                {retrievalInfo ? (
+                  <>
+                    <div style={{ marginBottom: '12px', fontSize: '12px', color: 'var(--text-muted)' }}>
+                      Budget: <strong>{retrievalInfo.budget_info.used_tokens}</strong> / {retrievalInfo.budget_info.context_budget_tokens} tokens
+                      (NUM_CTX {retrievalInfo.budget_info.num_ctx}, reserved {retrievalInfo.budget_info.reserved_tokens})
+                      {typeof retrievalInfo.elapsed_seconds === 'number' ? ` · ${retrievalInfo.elapsed_seconds}s` : ''}
+                    </div>
+                    {retrievalInfo.selected_files.map((rf) => (
+                      <div key={rf.path} style={{ marginBottom: '12px', padding: '10px', border: '1px solid var(--border-color)', borderRadius: '8px', background: 'var(--bg-secondary)' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
+                          <strong style={{ fontSize: '13px' }}>{rf.path}</strong>
+                          <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>score {rf.score}</span>
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '6px' }}>
+                          Why: {rf.reasons.length ? rf.reasons.join(', ') : 'matched'}
+                        </div>
+                        <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px' }}>
+                          {rf.functions.map((fn, idx) => (
+                            <li key={`${rf.path}_${fn.qualname}_${idx}`}>
+                              <code>{fn.qualname}</code> ({fn.kind}, L{fn.start_line}-L{fn.end_line}, {fn.tokens} tok)
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </>
+                ) : (
+                  <div className="studio-empty">
+                    <h2 className="studio-empty-title">No context retrieved yet</h2>
+                    <p style={{ color: 'var(--text-muted)', fontSize: '13px' }}>
+                      Send a chat request or run a search above to inspect which files, functions, and reasons fit inside the 8192-token budget.
+                    </p>
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Audit Tab */}

@@ -27,7 +27,8 @@ load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 load_dotenv()
 
 from agent import request_stop, resolve_pending_approval, run_agent_loop
-from llm import DEFAULT_MODEL, FALLBACK_MODEL, check_ollama_health, generate_single
+from llm import DEFAULT_MODEL, FALLBACK_MODEL, NUM_CTX, check_ollama_health, generate_single
+from retrieval import hybrid_retrieve, select_functions_within_budget
 from safety import is_sensitive_read_path, is_sensitive_write_path, resolve_safe_path, validate_command
 from store import (
     create_session,
@@ -187,6 +188,15 @@ class UndoFileRequest(BaseModel):
     workspace_path: Optional[str] = None
 
 
+class RetrievalSearchRequest(BaseModel):
+    query: str
+    workspace_path: Optional[str] = None
+    top_k: int = 8
+    use_graph: bool = True
+    use_embeddings: bool = True
+    num_ctx: int = NUM_CTX
+
+
 class InternalRunRequest(BaseModel):
     command: str
     workspace_path: Optional[str] = None
@@ -289,6 +299,37 @@ async def get_models():
 @app.get("/audit")
 async def list_audit_logs(session_id: Optional[str] = None, limit: int = 100):
     return {"audit_logs": get_audit_logs(session_id, limit)}
+
+
+@app.post("/retrieval/search")
+async def api_retrieval_search(req: RetrievalSearchRequest):
+    """Run hybrid retrieval (keyword + Qdrant + dependency neighbours) and fit functions within NUM_CTX."""
+    ws = resolve_configured_workspace(req.workspace_path)
+    ret = await hybrid_retrieve(
+        workspace_root=ws,
+        query=req.query,
+        top_k=req.top_k,
+        use_graph=req.use_graph,
+        use_embeddings=req.use_embeddings,
+    )
+    packed = select_functions_within_budget(
+        workspace_root=ws,
+        query=req.query,
+        related_files=ret.get("related_files", []),
+        num_ctx=req.num_ctx,
+    )
+    return {
+        "related_files": ret.get("related_files", []),
+        "affected_files": ret.get("affected_files", []),
+        "selected_files": packed["selected_files"],
+        "selected_functions": [
+            {k: v for k, v in fn.items() if k != "code"}
+            for fn in packed["selected_functions"]
+        ],
+        "budget_info": packed["budget_info"],
+        "embed_used": ret.get("embed_used", False),
+        "elapsed_seconds": ret.get("elapsed_seconds", 0.0),
+    }
 
 
 # ---------------------------------------------------------------------------

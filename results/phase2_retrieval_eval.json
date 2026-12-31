@@ -1,0 +1,344 @@
+{
+  "project": "starlette (local copy)",
+  "num_requests": 20,
+  "index_time_s": 84.48,
+  "index_stats": {
+    "indexed_files": 36,
+    "added_files": 36,
+    "changed_files": 0,
+    "deleted_files": 0,
+    "unchanged_files": 0,
+    "skipped_files": 1,
+    "failed_files": 0,
+    "embedded_files": 36,
+    "skipped_cached": 0,
+    "pruned_entries": 0,
+    "qdrant_used": true,
+    "elapsed_seconds": 84.479
+  },
+  "keyword_only": {
+    "mean_precision_at_5": 0.245,
+    "mean_recall_at_5": 0.95,
+    "mean_search_time_s": 0.0615,
+    "failures_recall_lt_1": 2
+  },
+  "combined_keyword_qdrant_graph": {
+    "mean_precision_at_5": 0.21,
+    "mean_recall_at_5": 0.975,
+    "mean_search_time_s": 1.594,
+    "failures_recall_lt_1": 1
+  },
+  "keyword_failures": [
+    {
+      "id": 8,
+      "query": "Fix ExceptionMiddleware handler lookup for HTTPException",
+      "expected": [
+        "middleware/exceptions.py",
+        "exceptions.py"
+      ],
+      "got": [
+        "_exception_handler.py",
+        "middleware/exceptions.py",
+        "routing.py",
+        "endpoints.py",
+        "applications.py"
+      ],
+      "recall": 0.5
+    },
+    {
+      "id": 9,
+      "query": "Update AuthenticationMiddleware on_error callback",
+      "expected": [
+        "middleware/authentication.py",
+        "authentication.py"
+      ],
+      "got": [
+        "middleware/authentication.py",
+        "formparsers.py",
+        "requests.py",
+        "testclient.py"
+      ],
+      "recall": 0.5
+    }
+  ],
+  "combined_failures": [
+    {
+      "id": 8,
+      "query": "Fix ExceptionMiddleware handler lookup for HTTPException",
+      "expected": [
+        "middleware/exceptions.py",
+        "exceptions.py"
+      ],
+      "got": [
+        "_exception_handler.py",
+        "middleware/exceptions.py",
+        "applications.py",
+        "routing.py",
+        "requests.py"
+      ],
+      "recall": 0.5
+    }
+  ],
+  "requests": [
+    {
+      "id": 1,
+      "query": "Fix CORS preflight headers and allow_origins matching",
+      "expected_files": "middleware/cors.py",
+      "keyword_files": "middleware/cors.py;routing.py;middleware/gzip.py;middleware/trustedhost.py;_utils.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.065,
+      "combined_files": "middleware/cors.py;requests.py;responses.py;exceptions.py;testclient.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 3.183
+    },
+    {
+      "id": 2,
+      "query": "Update SessionMiddleware cookie signing and max_age handling",
+      "expected_files": "middleware/sessions.py",
+      "keyword_files": "middleware/sessions.py;responses.py;requests.py;middleware/cors.py;_exception_handler.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.072,
+      "combined_files": "middleware/sessions.py;responses.py;middleware/cors.py;requests.py;middleware/exceptions.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.254
+    },
+    {
+      "id": 3,
+      "query": "Adjust GZipMiddleware minimum_size compression threshold",
+      "expected_files": "middleware/gzip.py",
+      "keyword_files": "middleware/gzip.py",
+      "keyword_precision": 1.0,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.06,
+      "combined_files": "middleware/gzip.py;middleware/body_limit.py;responses.py;datastructures.py;middleware/errors.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.241
+    },
+    {
+      "id": 4,
+      "query": "Fix TrustedHostMiddleware allowed_hosts wildcard check",
+      "expected_files": "middleware/trustedhost.py",
+      "keyword_files": "middleware/trustedhost.py;datastructures.py;staticfiles.py;requests.py;templating.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.06,
+      "combined_files": "middleware/trustedhost.py;datastructures.py;requests.py;middleware/cors.py;status.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 3.095
+    },
+    {
+      "id": 5,
+      "query": "Handle HTTPSRedirectMiddleware port redirect URL",
+      "expected_files": "middleware/httpsredirect.py",
+      "keyword_files": "middleware/httpsredirect.py;authentication.py;routing.py;testclient.py;_exception_handler.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.059,
+      "combined_files": "middleware/httpsredirect.py;testclient.py;requests.py;_utils.py;applications.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 3.127
+    },
+    {
+      "id": 6,
+      "query": "Fix WSGIMiddleware environ SCRIPT_NAME handling",
+      "expected_files": "middleware/wsgi.py",
+      "keyword_files": "middleware/wsgi.py;config.py;templating.py;_exception_handler.py;routing.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.061,
+      "combined_files": "middleware/wsgi.py;config.py;routing.py;_exception_handler.py;applications.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.179
+    },
+    {
+      "id": 7,
+      "query": "Update ServerErrorMiddleware debug traceback response",
+      "expected_files": "middleware/errors.py",
+      "keyword_files": "middleware/errors.py;applications.py;responses.py;templating.py;middleware/base.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.05,
+      "combined_files": "middleware/errors.py;applications.py;responses.py;middleware/base.py;testclient.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.246
+    },
+    {
+      "id": 8,
+      "query": "Fix ExceptionMiddleware handler lookup for HTTPException",
+      "expected_files": "middleware/exceptions.py;exceptions.py",
+      "keyword_files": "_exception_handler.py;middleware/exceptions.py;routing.py;endpoints.py;applications.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 0.5,
+      "keyword_time_s": 0.055,
+      "combined_files": "_exception_handler.py;middleware/exceptions.py;applications.py;routing.py;requests.py",
+      "combined_precision": 0.2,
+      "combined_recall": 0.5,
+      "combined_time_s": 1.171
+    },
+    {
+      "id": 9,
+      "query": "Update AuthenticationMiddleware on_error callback",
+      "expected_files": "middleware/authentication.py;authentication.py",
+      "keyword_files": "middleware/authentication.py;formparsers.py;requests.py;testclient.py",
+      "keyword_precision": 0.25,
+      "keyword_recall": 0.5,
+      "keyword_time_s": 0.041,
+      "combined_files": "middleware/authentication.py;authentication.py;middleware/__init__.py;endpoints.py;testclient.py",
+      "combined_precision": 0.4,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.192
+    },
+    {
+      "id": 10,
+      "query": "Fix FileResponse range request and stat_result headers",
+      "expected_files": "responses.py",
+      "keyword_files": "staticfiles.py;responses.py;requests.py;datastructures.py;templating.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.102,
+      "combined_files": "responses.py;staticfiles.py;requests.py;middleware/body_limit.py;middleware/cors.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.17
+    },
+    {
+      "id": 11,
+      "query": "Update Request.json() and Request.body() caching",
+      "expected_files": "requests.py",
+      "keyword_files": "requests.py;middleware/body_limit.py;responses.py;middleware/base.py;middleware/wsgi.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.053,
+      "combined_files": "requests.py;middleware/body_limit.py;responses.py;endpoints.py;middleware/base.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.366
+    },
+    {
+      "id": 12,
+      "query": "Fix WebSocket.accept and receive_json disconnect handling",
+      "expected_files": "websockets.py",
+      "keyword_files": "websockets.py;testclient.py;endpoints.py;requests.py;responses.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.058,
+      "combined_files": "websockets.py;endpoints.py;testclient.py;requests.py;responses.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.173
+    },
+    {
+      "id": 13,
+      "query": "Update Router path matching and Mount route resolution",
+      "expected_files": "routing.py",
+      "keyword_files": "routing.py;applications.py;schemas.py;middleware/opentelemetry.py;requests.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.067,
+      "combined_files": "routing.py;applications.py;requests.py;_utils.py;schemas.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 2.965
+    },
+    {
+      "id": 14,
+      "query": "Fix StaticFiles lookup_path and 304 not modified check",
+      "expected_files": "staticfiles.py",
+      "keyword_files": "staticfiles.py;datastructures.py;middleware/sessions.py;responses.py;templating.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.064,
+      "combined_files": "staticfiles.py;responses.py;datastructures.py;middleware/sessions.py;routing.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.198
+    },
+    {
+      "id": 15,
+      "query": "Update Jinja2Templates TemplateResponse context handling",
+      "expected_files": "templating.py",
+      "keyword_files": "templating.py;_utils.py;middleware/base.py;routing.py;concurrency.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.061,
+      "combined_files": "templating.py;responses.py;types.py;requests.py;endpoints.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.168
+    },
+    {
+      "id": 16,
+      "query": "Fix MultiPartParser file upload temp file handling",
+      "expected_files": "formparsers.py",
+      "keyword_files": "formparsers.py;templating.py;requests.py;datastructures.py;websockets.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.063,
+      "combined_files": "formparsers.py;templating.py;requests.py;datastructures.py;middleware/errors.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.279
+    },
+    {
+      "id": 17,
+      "query": "Update BackgroundTasks add_task execution order",
+      "expected_files": "background.py",
+      "keyword_files": "background.py;datastructures.py;middleware/base.py;middleware/errors.py",
+      "keyword_precision": 0.25,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.059,
+      "combined_files": "background.py;responses.py;concurrency.py;requests.py;config.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.157
+    },
+    {
+      "id": 18,
+      "query": "Fix URL.replace and Headers.mutablecopy in datastructures",
+      "expected_files": "datastructures.py",
+      "keyword_files": "datastructures.py;templating.py;routing.py;middleware/trustedhost.py;staticfiles.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.064,
+      "combined_files": "datastructures.py;middleware/httpsredirect.py;staticfiles.py;middleware/trustedhost.py;requests.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.435
+    },
+    {
+      "id": 19,
+      "query": "Update TestClient lifespan and request cookie persistence",
+      "expected_files": "testclient.py",
+      "keyword_files": "testclient.py;requests.py;routing.py;types.py;applications.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.063,
+      "combined_files": "testclient.py;requests.py;routing.py;responses.py;middleware/sessions.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.125
+    },
+    {
+      "id": 20,
+      "query": "Fix Starlette.add_middleware and exception_handler registration",
+      "expected_files": "applications.py",
+      "keyword_files": "_exception_handler.py;routing.py;middleware/exceptions.py;applications.py;middleware/trustedhost.py",
+      "keyword_precision": 0.2,
+      "keyword_recall": 1.0,
+      "keyword_time_s": 0.052,
+      "combined_files": "_exception_handler.py;middleware/exceptions.py;routing.py;applications.py;middleware/__init__.py",
+      "combined_precision": 0.2,
+      "combined_recall": 1.0,
+      "combined_time_s": 1.156
+    }
+  ]
+}

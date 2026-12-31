@@ -110,7 +110,7 @@ def check_ollama(model_name: str):
 
 def start():
     load_env()
-    model = os.environ.get("DEFAULT_MODEL", "qwen2.5-coder:3b")
+    model = os.environ.get("DEFAULT_MODEL", "qwen2.5:7b-instruct-q4_K_M")
 
     print("\n============================================================")
     print("  MULTIAGENT CODE - INITIALIZING")

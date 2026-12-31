@@ -9,7 +9,7 @@ import re
 import time
 from typing import Any, AsyncGenerator, Dict, List, Optional, Set, Tuple
 
-from context import build_context
+from context import build_context_with_metadata
 from llm import stream_chat
 from safety import (
     MAX_STEPS,
@@ -207,8 +207,8 @@ async def run_agent_loop(
     repeat_tool_count = 0
     current_plan: Optional[List[str]] = None
 
-    # Build prompt messages
-    messages = await build_context(
+    # Build prompt messages + retrieval metadata
+    messages, retrieval_meta = await build_context_with_metadata(
         session_id=session_id,
         user_message=user_prompt,
         raw_history=raw_history,
@@ -216,6 +216,8 @@ async def run_agent_loop(
         model=model,
         recently_read_files=recently_read,
     )
+    if retrieval_meta.get("selected_files") or retrieval_meta.get("selected_functions"):
+        yield {"event": "retrieval", "data": retrieval_meta}
 
     try:
         while executed_steps < MAX_STEPS:

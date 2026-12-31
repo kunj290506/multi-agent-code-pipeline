@@ -282,6 +282,62 @@ export async function fetchAuditLogs(sessionId?: string): Promise<any[]> {
   return data.audit_logs || [];
 }
 
+export interface SelectedFunctionInfo {
+  path: string;
+  qualname: string;
+  kind: string;
+  start_line: number;
+  end_line: number;
+  tokens: number;
+  reasons?: string[];
+}
+
+export interface RetrievedFileInfo {
+  path: string;
+  score: number;
+  reasons: string[];
+  functions: Array<{
+    qualname: string;
+    kind: string;
+    start_line: number;
+    end_line: number;
+    tokens: number;
+  }>;
+}
+
+export interface RetrievalContextInfo {
+  selected_files: RetrievedFileInfo[];
+  selected_functions: SelectedFunctionInfo[];
+  affected_files: string[];
+  budget_info: {
+    num_ctx: number;
+    reserved_tokens: number;
+    context_budget_tokens: number;
+    used_tokens: number;
+  };
+  elapsed_seconds?: number;
+}
+
+export async function searchProjectContext(params: {
+  query: string;
+  workspacePath?: string;
+  topK?: number;
+}): Promise<RetrievalContextInfo> {
+  const res = await authFetch(`${API_BASE}/retrieval/search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      query: params.query,
+      workspace_path: params.workspacePath,
+      top_k: params.topK ?? 8,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Retrieval search failed (HTTP ${res.status})`);
+  }
+  return res.json();
+}
+
 /**
  * Connect to SSE endpoint for streaming agent responses and events.
  */
@@ -289,6 +345,7 @@ export function streamAgentTurn(
   sessionId: string,
   prompt: string,
   callbacks: {
+    onRetrieval?: (data: RetrievalContextInfo) => void;
     onToken?: (token: string) => void;
     onPlan?: (steps: string[]) => void;
     onToolCall?: (data: { name: string; arguments: any; id: string }) => void;
@@ -369,6 +426,9 @@ export function streamAgentTurn(
           try {
             const parsed = JSON.parse(dataString);
             switch (eventType) {
+              case 'retrieval':
+                callbacks.onRetrieval?.(parsed);
+                break;
               case 'token':
                 callbacks.onToken?.(parsed.token || '');
                 break;

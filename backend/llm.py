@@ -12,7 +12,7 @@ import httpx
 
 logger = logging.getLogger("backend.llm")
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
-DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL", "llama3.1:8b")
+DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL", "qwen2.5:7b-instruct-q4_K_M")
 FALLBACK_MODEL = os.environ.get("FALLBACK_MODEL", "").strip()
 NUM_CTX = int(os.environ.get("NUM_CTX", "8192"))
 
