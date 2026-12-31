@@ -1,0 +1,49 @@
+{
+  "phase": "Phase 1",
+  "model": "nomic-embed-text (100% GPU, 335 MB, context 2048)",
+  "benchmarks": {
+    "pygments_copy_no_embeddings": {
+      "raw_files": 686,
+      "indexed_py_files": 343,
+      "skipped_pycache_pyc": 343,
+      "failed_files": 0,
+      "pass1_elapsed_s": 16.36,
+      "pass2_incremental_no_change_elapsed_s": 0.087,
+      "sqlite_map": {
+        "files": 343,
+        "symbols": 1698,
+        "imports": 1042,
+        "calls": 6810
+      }
+    },
+    "django_subset_real_ollama_qdrant": {
+      "source_py_files_non_empty": 389,
+      "total_indexed_files": 558,
+      "skipped_files": 2664,
+      "failures": 0,
+      "embedded_chunks_sqlite": 2359,
+      "embedded_points_qdrant": 2359,
+      "sqlite_symbols": 3504,
+      "pass1_elapsed_s": 2617.3,
+      "pass2_incremental_1_changed_1_added_1_deleted": {
+        "added_files": 1,
+        "changed_files": 1,
+        "deleted_files": 1,
+        "unchanged_files": 556,
+        "embedded_files": 2,
+        "pruned_entries": 4,
+        "elapsed_s": 24.53,
+        "qdrant_total_points_after": 2359
+      }
+    },
+    "profiler_100_chunks": {
+      "chunks": 100,
+      "vector_dims": 768,
+      "embed_time_batch24_s": 43.606,
+      "embed_time_batch64_s": 18.564,
+      "qdrant_time_s": 2.057,
+      "python_peak_rss_mb": 104.89,
+      "ollama_process_ws_mb": 67.54
+    }
+  }
+}
