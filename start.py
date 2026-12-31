@@ -129,39 +129,7 @@ def start():
 
     pids = {}
 
-    # 3. n8n check / start
-    n8n_running = is_port_in_use(5678)
-    if not n8n_running and shutil.which("docker"):
-        try:
-            # Check if docker daemon is responsive
-            dock_check = subprocess.run(["docker", "info"], capture_output=True, timeout=3)
-            if dock_check.returncode != 0:
-                # Attempt to start Docker engine if not ready
-                docker_backend = "C:\\Program Files\\Docker\\Docker\\resources\\com.docker.backend.exe"
-                if os.path.exists(docker_backend):
-                    subprocess.Popen([docker_backend, "-v"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    for _ in range(12):
-                        time.sleep(1)
-                        if subprocess.run(["docker", "info"], capture_output=True, timeout=2).returncode == 0:
-                            break
-
-            print("Starting official n8n workflow engine in Docker (:5678)...")
-            subprocess.run(["docker", "compose", "up", "-d", "n8n"], cwd=ROOT, capture_output=True, timeout=15)
-            for _ in range(10):
-                time.sleep(1)
-                if is_port_in_use(5678):
-                    print("  Official n8n is running in Docker (:5678).")
-                    n8n_running = True
-                    break
-        except Exception as e:
-            print(f"  Docker startup note: {e}")
-
-    if not n8n_running:
-        print("  Port :5678 is currently free. Ensure Docker Desktop is running for official n8n.")
-    else:
-        print("  Official n8n is active in Docker on port :5678.")
-
-    # 4. Port cleanup
+    # 3. Port cleanup
     print("Checking ports (:8000, :5173)...")
     for port in (8000, 5173):
         if is_port_in_use(port):
@@ -179,7 +147,7 @@ def start():
     print("Starting React Frontend (:5173)...")
     frontend_dir = os.path.join(ROOT, "frontend")
     npm_cmd = "npm.cmd" if sys.platform == "win32" else "npm"
-    frontend_proc = subprocess.Popen([npm_cmd, "run", "dev", "--", "--port", "5173", "--host"], cwd=frontend_dir)
+    frontend_proc = subprocess.Popen([npm_cmd, "run", "dev", "--", "--port", "5173"], cwd=frontend_dir)
     pids["frontend"] = frontend_proc.pid
 
     # Save PIDs
@@ -213,12 +181,6 @@ def start():
     print("  Frontend UI       http://localhost:5173")
     print("  Backend API Docs  http://localhost:8000/docs")
     print("  Backend Health    http://localhost:8000/health")
-    if n8n_running:
-        print("  n8n Editor (Real) http://localhost:5678")
-        print("  Original Workflow http://localhost:5678/workflow/1")
-        print("  n8n Login (Email) kunjchauhan05@gmail.com  / admin123")
-    else:
-        print("  n8n Orchestrator  Offline (Start Docker Desktop)")
     print("\n============================================================\n")
 
     # 9. Open in Google Chrome / Default Browser

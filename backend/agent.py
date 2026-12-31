@@ -11,7 +11,6 @@ from typing import Any, AsyncGenerator, Dict, List, Optional, Set, Tuple
 
 from context import build_context
 from llm import stream_chat
-from n8n_client import trigger_workflow
 from safety import (
     MAX_STEPS,
     check_rate_limit,
@@ -404,9 +403,6 @@ async def run_agent_loop(
                 elif tool_name == "run_command":
                     needs_approval = True
                     approval_reason = f"Executing command '{args.get('command')}' requires operator confirmation."
-                elif tool_name == "trigger_workflow":
-                    needs_approval = True
-                    approval_reason = f"Triggering external automation workflow '{args.get('name')}'."
 
                 approval_id = None
                 if needs_approval:
@@ -578,11 +574,6 @@ async def run_agent_loop(
                         "event": "terminal",
                         "data": {"command": cmd_str, "output": extra.get("output", output), "returncode": extra.get("returncode", 0)},
                     }
-
-                elif tool_name == "trigger_workflow":
-                    wf_res = await trigger_workflow(args.get("name", ""), args.get("payload", {}))
-                    success = wf_res.get("success", False)
-                    output = json.dumps(wf_res)
 
                 # Log audit in SQLite with approval_id
                 add_audit_log(session_id, tool_name, args, status="success" if success else "failed", result=output, approval_id=approval_id)

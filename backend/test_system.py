@@ -155,6 +155,7 @@ class TestSafetyAndTools(unittest.TestCase):
     def test_context_builder_and_token_budget(self):
         """Context builder creates workspace summary and trims history within budget."""
         from context import build_context, extract_file_mentions, get_workspace_summary
+        from llm import DEFAULT_MODEL
 
         # Create a sample file
         tool_write_file(self.temp_dir, "config.py", "PORT = 8000\n")
@@ -174,20 +175,13 @@ class TestSafetyAndTools(unittest.TestCase):
             user_message="Current task: update config",
             raw_history=long_history,
             workspace_root=self.temp_dir,
-            model="qwen2.5:7b-instruct-q4_K_M",
+            model=DEFAULT_MODEL,
             num_ctx=2048,
             response_headroom=512,
         ))
         self.assertTrue(len(messages) >= 3)
         self.assertEqual(messages[0]["role"], "system")
         self.assertEqual(messages[-1]["role"], "user")
-
-    def test_n8n_workflow_allowlist(self):
-        """n8n trigger allows only run-tests, summarize-changes, notify."""
-        from n8n_client import trigger_workflow
-        res = asyncio.run(trigger_workflow("forbidden-workflow", {}))
-        self.assertFalse(res["success"])
-        self.assertIn("not in the allowed list", res["error"])
 
 
 if __name__ == "__main__":

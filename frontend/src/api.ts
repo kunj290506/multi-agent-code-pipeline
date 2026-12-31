@@ -5,32 +5,10 @@
 
 const API_BASE = '';
 
-let cachedToken = '';
-let tokenPromise: Promise<string> | null = null;
+let cachedToken = typeof window !== 'undefined' ? (sessionStorage.getItem('multiagent_token') || '') : '';
 
-export async function getSessionToken(forceRefresh = false): Promise<string> {
-  if (cachedToken && !forceRefresh) return cachedToken;
-  if (forceRefresh) {
-    cachedToken = '';
-    tokenPromise = null;
-  }
-  if (!tokenPromise) {
-    tokenPromise = (async () => {
-      try {
-        const res = await fetch(`${API_BASE}/auth/token`);
-        if (res.ok) {
-          const data = await res.json();
-          cachedToken = data.token || '';
-        }
-      } catch (err) {
-        console.error('Failed to fetch auth token:', err);
-      } finally {
-        tokenPromise = null;
-      }
-      return cachedToken;
-    })();
-  }
-  return tokenPromise;
+export async function getSessionToken(): Promise<string> {
+  return cachedToken;
 }
 
 export function handleUnauthorized() {
@@ -53,11 +31,7 @@ async function authFetch(url: string, options: RequestInit = {}): Promise<Respon
 
   let res = await fetch(url, { ...options, headers: buildHeaders(token) });
   if (res.status === 401) {
-    token = await getSessionToken(true);
-    res = await fetch(url, { ...options, headers: buildHeaders(token) });
-    if (res.status === 401) {
-      handleUnauthorized();
-    }
+    handleUnauthorized();
   }
   return res;
 }
@@ -74,12 +48,17 @@ export async function loginUser(username: string, password: string): Promise<{ u
   }
   const data = await res.json();
   cachedToken = data.token || '';
+  if (typeof window !== 'undefined' && cachedToken) {
+    sessionStorage.setItem('multiagent_token', cachedToken);
+  }
   return data;
 }
 
 export function clearAuthToken() {
   cachedToken = '';
-  tokenPromise = null;
+  if (typeof window !== 'undefined') {
+    sessionStorage.removeItem('multiagent_token');
+  }
 }
 
 export function getPreviewUrl(subpath: string = '', cacheBust?: number): string {
@@ -109,7 +88,7 @@ export async function fetchPreviewInfo(workspacePath?: string): Promise<PreviewI
   const url = workspacePath
     ? `${API_BASE}/preview/info?workspace_path=${encodeURIComponent(workspacePath)}`
     : `${API_BASE}/preview/info`;
-  const res = await fetch(url, { cache: 'no-store' });
+  const res = await authFetch(url, { cache: 'no-store' });
   if (!res.ok) {
     return { type: 'empty', entry: null, preview_url: '/preview/', command: null, html_files: [], files: [] };
   }
@@ -165,7 +144,6 @@ export interface HealthStatus {
   status: string;
   services: {
     ollama: { status: string; models?: string[] };
-    n8n: { status: string };
     database: { status: string };
     workspace: { status: string; path?: string };
   };
@@ -269,12 +247,6 @@ export async function fetchFileTree(workspacePath?: string): Promise<FileTreeNod
   return data.tree || [];
 }
 
-export async function clearWorkspace(workspacePath?: string): Promise<boolean> {
-  const url = workspacePath ? `${API_BASE}/workspace/clear?workspace_path=${encodeURIComponent(workspacePath)}` : `${API_BASE}/workspace/clear`;
-  const res = await authFetch(url, { method: 'POST' });
-  return res.ok;
-}
-
 export async function readFile(path: string, workspacePath?: string): Promise<string> {
   const url = `${API_BASE}/files?path=${encodeURIComponent(path)}` + (workspacePath ? `&workspace_path=${encodeURIComponent(workspacePath)}` : '');
   const res = await authFetch(url);
@@ -350,18 +322,9 @@ export function streamAgentTurn(
       });
 
       if (response.status === 401) {
-        token = await getSessionToken(true);
-        response = await fetch(`${API_BASE}/sessions/${sessionId}/messages`, {
-          method: 'POST',
-          headers: buildHeaders(token),
-          body: JSON.stringify({ content: prompt }),
-          signal: controller.signal,
-        });
-        if (response.status === 401) {
-          handleUnauthorized();
-          callbacks.onError?.('Session unauthorized (401). Please sign in again.');
-          return;
-        }
+        handleUnauthorized();
+        callbacks.onError?.('Session unauthorized (401). Please sign in again.');
+        return;
       }
     } catch (err: any) {
       if (err.name !== 'AbortError') {

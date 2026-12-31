@@ -59,15 +59,8 @@ def stop():
             print(f"  Note while stopping PIDs: {e}")
 
     # Ensure ports are free
-    for port in (8000, 5173, 5678):
+    for port in (8000, 5173):
         kill_port(port)
-
-    # Stop Docker n8n if running
-    if shutil.which("docker"):
-        try:
-            subprocess.run(["docker", "compose", "stop", "n8n"], cwd=ROOT, capture_output=True, timeout=5)
-        except Exception:
-            pass
 
     time.sleep(1)
     print("All services stopped successfully.\n")

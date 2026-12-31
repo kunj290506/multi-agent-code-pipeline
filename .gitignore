@@ -194,3 +194,6 @@ workspace/**
 benchmark_results.json
 final_10_benchmarks.json
 
+# Synopsis document (do not commit)
+Synopsis_Code_Change_System_D24AIML082.pdf
+

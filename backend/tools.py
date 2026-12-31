@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -23,8 +24,10 @@ from safety import (
 )
 from store import save_file_backup
 
-# Active processes tracked for live cancellation
+# Active processes and Docker containers tracked for live cancellation
 active_processes: Dict[str, asyncio.subprocess.Process] = {}
+active_containers: Dict[str, str] = {}
+SANDBOX_DOCKER_IMAGE = os.environ.get("SANDBOX_DOCKER_IMAGE", "multiagent-sandbox:latest")
 
 
 # ---------------------------------------------------------------------------
@@ -149,21 +152,6 @@ TOOL_DEFINITIONS = [
                     "timeout_seconds": {"type": "integer", "description": "Max execution time in seconds (max 60)."}
                 },
                 "required": ["command"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "trigger_workflow",
-            "description": "Trigger an automated n8n workflow (allowed: 'run-tests', 'summarize-changes', 'notify').",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string", "description": "Workflow name ('run-tests', 'summarize-changes', 'notify')."},
-                    "payload": {"type": "object", "description": "JSON payload parameters."}
-                },
-                "required": ["name", "payload"]
             }
         }
     }
@@ -333,7 +321,7 @@ def tool_write_file(workspace_root: str, path: str, content: str) -> Tuple[bool,
         with open(full_path, "w", encoding="utf-8") as f:
             f.write(content)
         # Record backup for undo
-        save_file_backup(path, orig_content, content)
+        save_file_backup(path, orig_content, content, workspace_path=workspace_root)
     except Exception as exc:
         return False, f"Failed to write file '{path}': {exc}", {}
 
@@ -372,7 +360,7 @@ def tool_edit_file(workspace_root: str, path: str, old_text: str, new_text: str)
     try:
         with open(full_path, "w", encoding="utf-8") as f:
             f.write(new_content)
-        save_file_backup(path, content, new_content)
+        save_file_backup(path, content, new_content, workspace_path=workspace_root)
     except Exception as exc:
         return False, f"Failed to save edit to '{path}': {exc}", {}
 
@@ -405,7 +393,7 @@ def tool_delete_file(workspace_root: str, path: str) -> Tuple[bool, str, Dict[st
 
     try:
         os.remove(full_path)
-        save_file_backup(path, orig_content, "")
+        save_file_backup(path, orig_content, "", workspace_path=workspace_root)
     except Exception as exc:
         return False, f"Failed to delete '{path}': {exc}", {}
 
@@ -424,18 +412,40 @@ async def tool_run_command(
     if not is_valid:
         return False, f"Command validation failed: {err}", {}
 
-    exec_cwd = os.path.realpath(os.path.join(workspace_root, cwd)) if cwd else os.path.realpath(workspace_root)
+    ws_real = os.path.realpath(workspace_root)
+    exec_cwd = os.path.realpath(os.path.join(ws_real, cwd)) if cwd else ws_real
+    rel_cwd = os.path.relpath(exec_cwd, ws_real).replace("\\", "/")
+    container_cwd = "/workspace" if rel_cwd in (".", "") else f"/workspace/{rel_cwd}"
     timeout = min(timeout_seconds or 30, 60)
+    container_name = f"ma_sbx_{uuid.uuid4().hex[:12]}"
+
+    docker_args = [
+        "docker", "run", "--rm",
+        "--network", "none",
+        "--name", container_name,
+        "-v", f"{ws_real}:/workspace",
+        "-w", container_cwd,
+        "--memory", "512m",
+        "--cpus", "1.0",
+        SANDBOX_DOCKER_IMAGE,
+        *args,
+    ]
 
     try:
+        spawn_kwargs: Dict[str, Any] = {
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.PIPE,
+        }
+        if sys.platform != "win32":
+            spawn_kwargs["start_new_session"] = True
+
         proc = await asyncio.create_subprocess_exec(
-            *args,
-            cwd=exec_cwd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            *docker_args,
+            **spawn_kwargs,
         )
         if session_id:
             active_processes[session_id] = proc
+            active_containers[session_id] = container_name
 
         stdout_chunks: List[str] = []
         stderr_chunks: List[str] = []
@@ -463,11 +473,12 @@ async def tool_run_command(
             )
             await proc.wait()
         except asyncio.TimeoutError:
-            kill_proc_tree(proc.pid)
+            kill_proc_tree(proc.pid, container_name=container_name)
             return False, f"Command timed out after {timeout} seconds.", {"returncode": -1}
         finally:
-            if session_id and session_id in active_processes:
+            if session_id:
                 active_processes.pop(session_id, None)
+                active_containers.pop(session_id, None)
 
         exit_code = proc.returncode
         stdout = "".join(stdout_chunks)
@@ -495,22 +506,34 @@ async def tool_run_command(
         return False, f"Execution failed: {exc}", {}
 
 
-def kill_proc_tree(pid: int) -> None:
-    """Kill process and all child processes cleanly."""
+def kill_proc_tree(pid: int, container_name: Optional[str] = None) -> None:
+    """Kill process, child processes, and optional Docker sandbox container cleanly."""
+    if container_name:
+        try:
+            subprocess.run(["docker", "rm", "-f", container_name], check=False, capture_output=True, timeout=3)
+        except Exception:
+            pass
     try:
         if sys.platform == "win32":
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], check=False, capture_output=True)
         else:
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
+            pgid = os.getpgid(pid)
+            if pgid != os.getpgrp():
+                os.killpg(pgid, signal.SIGKILL)
+            else:
+                os.kill(pid, signal.SIGKILL)
     except Exception:
         pass
 
 
 def stop_session_process(session_id: str) -> bool:
-    """Kill running command process associated with a session."""
-    proc = active_processes.get(session_id)
+    """Kill running command process and Docker container associated with a session."""
+    proc = active_processes.pop(session_id, None)
+    container_name = active_containers.pop(session_id, None)
     if proc and proc.pid:
-        kill_proc_tree(proc.pid)
-        active_processes.pop(session_id, None)
+        kill_proc_tree(proc.pid, container_name=container_name)
+        return True
+    if container_name:
+        kill_proc_tree(0, container_name=container_name)
         return True
     return False

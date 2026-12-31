@@ -12,8 +12,35 @@ import httpx
 
 logger = logging.getLogger("backend.llm")
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
-DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL", "qwen2.5:7b-instruct-q4_K_M")
+DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL", "llama3.1:8b")
+FALLBACK_MODEL = os.environ.get("FALLBACK_MODEL", "").strip()
 NUM_CTX = int(os.environ.get("NUM_CTX", "8192"))
+
+
+def strip_thinking_tags(text: str) -> str:
+    """Remove inline <think>...</think> reasoning blocks if emitted inside message content."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", text, flags=re.IGNORECASE)
+    return cleaned.strip()
+
+
+def _build_ollama_options(
+    model: str,
+    num_ctx: int,
+    temperature: float,
+    num_predict: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Build Ollama runtime options, forcing CPU-only for inkling-2-mini on low-VRAM GPUs."""
+    options: Dict[str, Any] = {
+        "num_ctx": num_ctx,
+        "temperature": temperature,
+    }
+    if num_predict is not None:
+        options["num_predict"] = num_predict
+    if "inkling-2-mini" in model.lower():
+        options["num_gpu"] = 0
+    return options
 
 
 EMBEDDING_MODEL_HINTS = ("embed", "nomic-embed", "mxbai-embed", "bge-", "all-minilm")
@@ -39,7 +66,7 @@ async def check_ollama_health() -> Tuple[bool, List[str]]:
     return False, []
 
 
-async def stream_chat(
+async def _stream_chat_once(
     model: str,
     messages: List[Dict[str, Any]],
     tools: Optional[List[Dict[str, Any]]] = None,
@@ -47,23 +74,15 @@ async def stream_chat(
     temperature: float = 0.2,
     fallback_json: bool = False,
 ) -> AsyncGenerator[Dict[str, Any], None]:
-    """
-    Stream chat completion from Ollama.
-    Yields events:
-      {"type": "token", "content": "..."}
-      {"type": "tool_call", "tool_call": {"name": "...", "arguments": {...}, "id": "..."}}
-      {"type": "done", "total_content": "..."}
-    """
+    """Stream a single chat completion attempt from Ollama without model fallback."""
     url = f"{OLLAMA_BASE_URL}/api/chat"
+    options = _build_ollama_options(model, num_ctx=num_ctx, temperature=temperature, num_predict=8192)
+
     payload: Dict[str, Any] = {
         "model": model,
         "messages": messages,
         "stream": True,
-        "options": {
-            "num_ctx": num_ctx,
-            "num_predict": 4096,
-            "temperature": temperature,
-        },
+        "options": options,
     }
 
     if tools and not fallback_json:
@@ -73,12 +92,12 @@ async def stream_chat(
     collected_tool_calls: List[Dict[str, Any]] = []
 
     try:
-        timeout_cfg = httpx.Timeout(connect=10.0, read=300.0, write=30.0, pool=10.0)
+        timeout_cfg = httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)
         async with httpx.AsyncClient(timeout=timeout_cfg) as client:
             async with client.stream("POST", url, json=payload) as response:
                 if response.status_code != 200:
                     err_text = await response.aread()
-                    logger.error(f"Ollama returned HTTP {response.status_code}: {err_text.decode('utf-8', 'ignore')}")
+                    logger.error(f"Ollama returned HTTP {response.status_code} for {model}: {err_text.decode('utf-8', 'ignore')}")
                     yield {"type": "error", "message": f"Ollama error ({response.status_code}): {err_text.decode('utf-8', 'ignore')}"}
                     return
 
@@ -118,8 +137,8 @@ async def stream_chat(
 
     except Exception as exc:
         err_detail = str(exc).strip() or type(exc).__name__
-        logger.error(f"Error streaming from Ollama: {err_detail}")
-        yield {"type": "error", "message": f"Connection to Ollama failed ({err_detail}). Try a faster model like qwen2.5-coder:3b or retry."}
+        logger.error(f"Error streaming from Ollama ({model}): {err_detail}")
+        yield {"type": "error", "message": f"Connection to Ollama failed ({err_detail})."}
         return
 
     # If no native tool calls were emitted and fallback_json is requested or possible:
@@ -130,6 +149,55 @@ async def stream_chat(
             yield {"type": "tool_call", "tool_call": parsed_call}
 
     yield {"type": "done", "total_content": full_content}
+
+
+async def stream_chat(
+    model: str,
+    messages: List[Dict[str, Any]],
+    tools: Optional[List[Dict[str, Any]]] = None,
+    num_ctx: int = NUM_CTX,
+    temperature: float = 0.2,
+    fallback_json: bool = False,
+) -> AsyncGenerator[Dict[str, Any], None]:
+    """
+    Stream chat completion from Ollama, prioritizing `model` and falling back to
+    `FALLBACK_MODEL` only if the primary model fails before producing output.
+    """
+    candidates = [model]
+    if FALLBACK_MODEL and model != FALLBACK_MODEL:
+        candidates.append(FALLBACK_MODEL)
+
+    last_error: Optional[Dict[str, Any]] = None
+    for idx, candidate in enumerate(candidates):
+        emitted_output = False
+        failed_event: Optional[Dict[str, Any]] = None
+        async for event in _stream_chat_once(
+            model=candidate,
+            messages=messages,
+            tools=tools,
+            num_ctx=num_ctx,
+            temperature=temperature,
+            fallback_json=fallback_json,
+        ):
+            if event.get("type") == "error":
+                failed_event = event
+                break
+            if event.get("type") in ("token", "tool_call"):
+                emitted_output = True
+            yield event
+
+        if not failed_event:
+            return
+
+        last_error = failed_event
+        if emitted_output or idx + 1 >= len(candidates):
+            yield last_error
+            return
+
+        logger.warning(
+            f"Primary model '{candidate}' failed ({failed_event.get('message')}); "
+            f"falling back to '{candidates[idx + 1]}'."
+        )
 
 
 def _repair_json_escapes(raw: str) -> str:
@@ -198,29 +266,48 @@ async def generate_single(
     prompt: str,
     system: Optional[str] = None,
     num_ctx: int = 4096,
+    json_mode: bool = False,
+    timeout_seconds: float = 600.0,
+    num_predict: int = 4096,
+    think: Optional[bool] = None,
+    keep_alive: str = "30m",
 ) -> str:
-    """Non-streaming single prompt response from Ollama (used for summaries / internal LLM)."""
+    """Non-streaming single prompt response from Ollama, falling back to FALLBACK_MODEL on failure."""
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
 
     url = f"{OLLAMA_BASE_URL}/api/chat"
-    payload = {
-        "model": model,
-        "messages": messages,
-        "stream": False,
-        "options": {
-            "num_ctx": num_ctx,
-            "temperature": 0.2,
-        },
-    }
-    try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(url, json=payload)
-            if resp.status_code == 200:
-                data = resp.json()
-                return data.get("message", {}).get("content", "").strip()
-    except Exception as exc:
-        logger.warning(f"generate_single failed: {exc}")
+    candidates = [model]
+    if FALLBACK_MODEL and model != FALLBACK_MODEL:
+        candidates.append(FALLBACK_MODEL)
+
+    for idx, candidate in enumerate(candidates):
+        options = _build_ollama_options(candidate, num_ctx=num_ctx, temperature=0.2, num_predict=num_predict)
+        payload: Dict[str, Any] = {
+            "model": candidate,
+            "messages": messages,
+            "stream": False,
+            "keep_alive": keep_alive,
+            "options": options,
+        }
+        if json_mode and "inkling-2-mini" not in candidate.lower():
+            payload["format"] = "json"
+        if think is not None:
+            payload["think"] = think
+        try:
+            async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+                resp = await client.post(url, json=payload)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    content = strip_thinking_tags(data.get("message", {}).get("content", ""))
+                    if content:
+                        return content
+                logger.warning(f"generate_single returned HTTP {resp.status_code} for '{candidate}': {resp.text[:300]}")
+        except Exception as exc:
+            logger.warning(f"generate_single failed for '{candidate}': {exc}")
+
+        if idx + 1 < len(candidates):
+            logger.warning(f"Falling back to '{candidates[idx + 1]}' for generate_single.")
     return ""

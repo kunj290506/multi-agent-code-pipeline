@@ -20,7 +20,6 @@ import {
   loginUser,
   clearAuthToken,
   getPreviewUrl,
-  clearWorkspace,
 } from './api';
 import type {
   StepItem,
@@ -76,7 +75,7 @@ export default function App() {
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [selectedModel, setSelectedModel] = useState<string>('qwen2.5-coder:3b');
   const modelInitRef = useRef<boolean>(false);
-  const [autoApproveWrites, setAutoApproveWrites] = useState<boolean>(true);
+  const [autoApproveWrites, setAutoApproveWrites] = useState<boolean>(false);
   const [activeApproval, setActiveApproval] = useState<{ approval_id: string; tool: string; arguments: any; reason: string } | null>(null);
 
   // Chat & Pipeline State
@@ -283,16 +282,12 @@ export default function App() {
     }
   }, [currentUser, initOrRestoreSession]);
 
-  // Explicit New Session button: clears workspace and creates a fresh session
+  // Explicit New Session button: starts a new chat session without deleting any workspace files
   async function handleNewSession() {
     if (!currentUser) return;
     try {
       setSessionError('');
-      await clearWorkspace();
       sessionStorage.removeItem('multiagent_session_id');
-      setFileTree([]);
-      setCurrentFile(null);
-      setActiveDiff(null);
       setChatMessages([]);
       setSteps([]);
       setTerminalOutput('');
@@ -313,7 +308,7 @@ export default function App() {
     }
   }
 
-  // Handle Login: explicit login submit clears workspace and resets session
+  // Handle Login: authenticates without deleting existing workspace files
   async function handleLoginSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const formEl = e.currentTarget;
@@ -327,15 +322,8 @@ export default function App() {
     setIsLoggingIn(true);
     try {
       const res = await loginUser(u, p);
-      await clearWorkspace();
       sessionStorage.removeItem('multiagent_session_id');
       localStorage.setItem('multiagent_user', res.username);
-      setFileTree([]);
-      setCurrentFile(null);
-      setActiveDiff(null);
-      setPreviewConsole([]);
-      setScriptRunResult(null);
-      setActiveTab('studio');
       setCurrentUser(res.username);
       setLoginPassword('');
     } catch (err: any) {
@@ -796,7 +784,7 @@ export default function App() {
     </div>
   ) : null;
 
-  const isAnyServiceOffline = !health || health.services.ollama.status !== 'ok' || health.services.n8n.status !== 'ok';
+  const isAnyServiceOffline = !health || health.services.ollama.status !== 'ok';
 
   // -------------------------------------------------------------------------
   // Render Login Screen if not authenticated (Rule 12: 360px centered card)
@@ -847,10 +835,6 @@ export default function App() {
               {isLoggingIn ? 'Signing in...' : 'Sign in'}
             </button>
           </form>
-
-          <div className="login-hint">
-            Accounts: kunj / kunj@123 · path / path@123 · admin / admin@123
-          </div>
         </div>
       </div>
     );
@@ -886,11 +870,11 @@ export default function App() {
               onClick={handleRunDemo}
               title="Open live demo in a new browser tab"
             >
-              ▶ Run demo ↗
+              Run demo
             </button>
           )}
 
-          <button className="btn-secondary" onClick={handleNewSession} title="Reset workspace and start a new session">
+          <button className="btn-secondary" onClick={handleNewSession} title="Start a new session">
             New session
           </button>
 
@@ -912,7 +896,6 @@ export default function App() {
               <span>Services</span>
               <span className={`status-dot ${health?.services.ollama.status === 'ok' ? 'online' : 'offline'}`} />
               <span className={`status-dot ${health ? 'online' : 'offline'}`} />
-              <span className={`status-dot ${health?.services.n8n.status === 'ok' ? 'online' : 'offline'}`} />
             </div>
             <div className="services-popover">
               <div className="services-row">
@@ -922,17 +905,6 @@ export default function App() {
               <div className="services-row">
                 <span className={`status-dot ${health ? 'online' : 'offline'}`} />
                 <span>Backend: {health ? 'Online (:8000)' : 'Offline'}</span>
-              </div>
-              <div 
-                className="services-row" 
-                style={{ cursor: 'pointer' }} 
-                onClick={() => window.open('http://localhost:5678', '_blank')}
-                title="Open official n8n in Docker (:5678)"
-              >
-                <span className={`status-dot ${health?.services.n8n.status === 'ok' ? 'online' : 'offline'}`} />
-                <span style={{ textDecoration: 'underline' }}>
-                  n8n: {health?.services.n8n.status === 'ok' ? 'Online (:5678) ↗' : 'Offline'}
-                </span>
               </div>
             </div>
           </div>
@@ -987,7 +959,7 @@ export default function App() {
                   {idx > 0 && <span className="stage-separator">/</span>}
                   <span className={`stage-step ${isCurrent ? 'active' : isPast ? 'completed' : ''}`}>
                     {isPast ? (
-                      <span className="stage-check">✓</span>
+                      <span className="stage-check">OK</span>
                     ) : isCurrent ? (
                       <span className="status-dot active" />
                     ) : (
@@ -1114,7 +1086,7 @@ export default function App() {
                           onClick={() => refreshPreviewInfo(true)}
                           title="Reload live preview"
                         >
-                          ↻ Reload
+                          Reload
                         </button>
 
                         {previewInfo.html_files.length > 1 ? (
@@ -1179,7 +1151,7 @@ export default function App() {
                           onClick={handleOpenPreviewNewTab}
                           title="Open live demo in a new browser tab"
                         >
-                          Open tab ↗
+                          Open tab
                         </button>
                       </div>
                     </div>
@@ -1210,6 +1182,7 @@ export default function App() {
                         src={activeIframeUrl}
                         title="Live Project Demo Preview"
                         className="preview-iframe"
+                        sandbox="allow-scripts allow-forms allow-modals"
                         allow="clipboard-read; clipboard-write; fullscreen"
                       />
                     </div>
@@ -1270,7 +1243,7 @@ export default function App() {
                           onClick={() => handleRunScript(previewInfo.entry || undefined)}
                           disabled={isRunningScript}
                         >
-                          {isRunningScript ? 'Running...' : `▶ Run ${previewInfo.entry}`}
+                          {isRunningScript ? 'Running...' : `Run ${previewInfo.entry}`}
                         </button>
                         {previewInfo.entry && (
                           <button
@@ -1316,7 +1289,7 @@ export default function App() {
                             onClick={() => handleRunScript(previewInfo.entry || undefined)}
                             disabled={isRunningScript}
                           >
-                            ▶ Run {previewInfo.entry}
+                            Run {previewInfo.entry}
                           </button>
                         </div>
                       )}
@@ -1370,7 +1343,7 @@ export default function App() {
                           Undo
                         </button>
                         <button className="btn-primary btn-sm" onClick={handleRunDemo} title="Open live demo in a new browser tab">
-                          ▶ Run demo ↗
+                          Run demo
                         </button>
                       </div>
                     </div>
@@ -1632,7 +1605,7 @@ export default function App() {
                 <div key={st.id} className="step-row">
                   <div className="step-header" onClick={() => toggleStep(st.id)}>
                     <div className="step-title-group">
-                      <span className={`step-chevron ${isExpanded ? 'expanded' : ''}`}>▶</span>
+                      <span className={`step-chevron ${isExpanded ? 'expanded' : ''}`}>&gt;</span>
                       <span>{getStepTitle(st)}</span>
                     </div>
                     <span className="step-time">

@@ -27,8 +27,7 @@ load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 load_dotenv()
 
 from agent import request_stop, resolve_pending_approval, run_agent_loop
-from llm import DEFAULT_MODEL, check_ollama_health, generate_single
-from n8n_client import check_n8n_health, import_workflows_if_needed
+from llm import DEFAULT_MODEL, FALLBACK_MODEL, check_ollama_health, generate_single
 from safety import is_sensitive_read_path, is_sensitive_write_path, resolve_safe_path, validate_command
 from store import (
     create_session,
@@ -49,24 +48,56 @@ from validator import validate_workspace_file
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("backend.main")
 
+import hmac
 import secrets
 
 STARTUP_SESSION_TOKEN = secrets.token_urlsafe(32)
 CORS_ORIGIN = os.environ.get("CORS_ORIGIN", "http://localhost:5173").strip()
-DEFAULT_WORKSPACE = os.path.abspath(os.environ.get("WORKSPACE_DIR", "./workspace"))
+DEFAULT_WORKSPACE = os.path.realpath(os.path.abspath(os.environ.get("WORKSPACE_DIR", "./workspace")))
 BACKEND_PORT = int(os.environ.get("BACKEND_PORT", "8000"))
+
+
+def _is_blocked_system_or_root_path(resolved_path: str) -> Optional[str]:
+    """Return an error message if resolved_path is a drive root, home folder, or OS system directory."""
+    norm = os.path.normcase(os.path.realpath(resolved_path))
+    if os.path.dirname(norm) == norm:
+        return "Opening a drive or filesystem root is not allowed."
+
+    home_dir = os.path.normcase(os.path.realpath(os.path.expanduser("~")))
+    if norm == home_dir:
+        return "Opening the user home folder is not allowed."
+
+    blocked_prefixes = []
+    if os.name == "nt":
+        for env_var in ("WINDIR", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"):
+            val = os.environ.get(env_var)
+            if val:
+                blocked_prefixes.append(os.path.normcase(os.path.realpath(val)))
+    else:
+        blocked_prefixes.extend(["/etc", "/usr", "/bin", "/sbin", "/var", "/System", "/Library"])
+
+    for prefix in blocked_prefixes:
+        if norm == prefix or norm.startswith(prefix + os.sep):
+            return f"Opening system directory '{resolved_path}' is not allowed."
+
+    return None
+
+
+def resolve_configured_workspace(requested_path: Optional[str]) -> str:
+    """Resolve an opened local project folder while blocking drive roots, home folders, and system paths."""
+    if not requested_path or not requested_path.strip():
+        return DEFAULT_WORKSPACE
+    resolved = os.path.realpath(os.path.abspath(requested_path.strip()))
+    blocked_err = _is_blocked_system_or_root_path(resolved)
+    if blocked_err:
+        raise HTTPException(status_code=403, detail=blocked_err)
+    if not os.path.isdir(resolved):
+        raise HTTPException(status_code=400, detail=f"Project folder does not exist: '{resolved}'.")
+    return resolved
 
 app = FastAPI(title="Multi-Agent Code Pipeline Backend", version="1.0.0")
 
-ALLOW_ORIGIN_REGEX = (
-    r"^https?://("
-    r"localhost|"
-    r"127\.0\.0\.1|"
-    r"10(?:\.\d{1,3}){3}|"
-    r"192\.168(?:\.\d{1,3}){2}|"
-    r"172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}"
-    r")(:\d+)?$"
-)
+ALLOW_ORIGIN_REGEX = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
 allowed_origins = [CORS_ORIGIN] if CORS_ORIGIN else []
 
 app.add_middleware(
@@ -78,7 +109,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-PUBLIC_PATHS = {"/health", "/models", "/auth/token", "/auth/login", "/docs", "/openapi.json", "/favicon.ico"}
+PUBLIC_PATHS = {"/health", "/models", "/auth/login", "/docs", "/openapi.json", "/favicon.ico"}
 
 
 @app.middleware("http")
@@ -87,7 +118,7 @@ async def verify_session_token(request: Request, call_next):
         request.method == "OPTIONS"
         or request.url.path in PUBLIC_PATHS
         or request.url.path == "/preview"
-        or request.url.path.startswith("/preview/")
+        or (request.url.path.startswith("/preview/") and request.url.path != "/preview/info")
     ):
         return await call_next(request)
 
@@ -113,15 +144,9 @@ async def on_startup():
     init_db()
     os.makedirs(DEFAULT_WORKSPACE, exist_ok=True)
     logger.info(f"Default workspace ready at: {DEFAULT_WORKSPACE}")
-    # Check Ollama and n8n
+    # Check Ollama
     ollama_ok, models = await check_ollama_health()
     logger.info(f"Ollama status: {'Connected' if ollama_ok else 'Offline'} (Models: {models})")
-    n8n_ok = await check_n8n_health()
-    if not n8n_ok:
-        logger.info("n8n is offline on port 5678 (Ready for Docker n8n container: docker compose up -d n8n)")
-    else:
-        logger.info("n8n status: Connected on port 5678")
-        await import_workflows_if_needed()
 
 
 # ---------------------------------------------------------------------------
@@ -131,8 +156,8 @@ async def on_startup():
 class CreateSessionRequest(BaseModel):
     name: Optional[str] = "New Session"
     workspace_path: Optional[str] = None
-    model: Optional[str] = "qwen2.5:7b-instruct-q4_K_M"
-    auto_approve_writes: Optional[bool] = True
+    model: Optional[str] = DEFAULT_MODEL
+    auto_approve_writes: Optional[bool] = False
 
 
 class UpdateSessionRequest(BaseModel):
@@ -169,7 +194,7 @@ class InternalRunRequest(BaseModel):
 
 class InternalLlmRequest(BaseModel):
     prompt: str
-    model: Optional[str] = "qwen2.5:7b-instruct-q4_K_M"
+    model: Optional[str] = DEFAULT_MODEL
 
 
 # ---------------------------------------------------------------------------
@@ -181,44 +206,37 @@ class LoginRequest(BaseModel):
     password: str
 
 
-def clear_workspace_directory(workspace_path: str = DEFAULT_WORKSPACE):
-    """Clean all files and subdirectories from workspace so it starts completely empty."""
-    if os.path.exists(workspace_path):
-        for item in os.listdir(workspace_path):
-            item_path = os.path.join(workspace_path, item)
-            try:
-                if os.path.isdir(item_path):
-                    shutil.rmtree(item_path, ignore_errors=True)
-                else:
-                    os.remove(item_path)
-            except Exception as e:
-                logger.warning(f"Error removing {item_path}: {e}")
-    os.makedirs(workspace_path, exist_ok=True)
-
-
-VALID_ACCOUNTS = {
-    "kunj": {"kunj@123", "kunj @123"},
-    "parth": {"parth@123", "path@123", "path @123", "parth @123"},
-    "path": {"path@123", "path @123", "parth@123", "parth @123"},
-    "admin": {"admin@123", "admin @123"},
-}
+def _load_env_accounts() -> Dict[str, str]:
+    """Load username -> password mapping from environment variables (no hardcoded passwords)."""
+    accounts: Dict[str, str] = {}
+    users_spec = os.environ.get("AUTH_USERS", "").strip()
+    if users_spec:
+        for pair in users_spec.split(","):
+            if ":" in pair:
+                u, p = pair.split(":", 1)
+                u_clean = u.strip().lower()
+                p_clean = p.strip()
+                if u_clean and p_clean:
+                    accounts[u_clean] = p_clean
+    single_user = os.environ.get("AUTH_USERNAME", "").strip().lower()
+    single_pass = os.environ.get("AUTH_PASSWORD", "").strip()
+    if single_user and single_pass:
+        accounts[single_user] = single_pass
+    return accounts
 
 
 @app.post("/auth/login")
 async def api_login(req: LoginRequest):
+    accounts = _load_env_accounts()
+    if not accounts:
+        raise HTTPException(status_code=503, detail="Authentication is not configured in .env (AUTH_USERNAME / AUTH_PASSWORD).")
     uname = req.username.strip().lower()
     pwd = str(req.password).strip()
-    valid_passwords = VALID_ACCOUNTS.get(uname)
-    if not valid_passwords:
-        raise HTTPException(status_code=401, detail="Invalid username or password.")
-    normalized_pwd = pwd.replace(" ", "")
-    normalized_valids = {p.replace(" ", "") for p in valid_passwords}
-    if pwd not in valid_passwords and normalized_pwd not in normalized_valids:
+    expected_pwd = accounts.get(uname)
+    if not expected_pwd or not hmac.compare_digest(pwd, expected_pwd):
         raise HTTPException(status_code=401, detail="Invalid username or password.")
 
-    # Clean workspace directory by default on login so it starts fresh and empty
-    clear_workspace_directory(DEFAULT_WORKSPACE)
-    logger.info(f"User '{uname}' logged in. Workspace cleared to clean empty state.")
+    logger.info("User authenticated.")
 
     return {
         "status": "success",
@@ -227,23 +245,9 @@ async def api_login(req: LoginRequest):
     }
 
 
-@app.post("/workspace/clear")
-async def api_clear_workspace(workspace_path: Optional[str] = None):
-    ws = workspace_path or DEFAULT_WORKSPACE
-    clear_workspace_directory(ws)
-    return {"status": "success", "message": "Workspace cleared successfully.", "workspace": ws}
-
-
-@app.get("/auth/token")
-async def get_session_token():
-    """Retrieve the random session token generated at backend startup."""
-    return {"token": STARTUP_SESSION_TOKEN}
-
-
 @app.get("/health")
 async def get_health():
     ollama_ok, models = await check_ollama_health()
-    n8n_ok = await check_n8n_health()
     db_ok = os.path.exists(os.environ.get("DB_PATH", os.path.join(os.path.dirname(__file__), "assistant.db")))
     ws_ok = os.path.isdir(DEFAULT_WORKSPACE)
 
@@ -251,7 +255,6 @@ async def get_health():
         "status": "healthy" if (ollama_ok and ws_ok) else "degraded",
         "services": {
             "ollama": {"status": "ok" if ollama_ok else "offline", "models": models},
-            "n8n": {"status": "ok" if n8n_ok else "offline"},
             "database": {"status": "ok" if db_ok else "error"},
             "workspace": {"status": "ok" if ws_ok else "error", "path": DEFAULT_WORKSPACE},
         },
@@ -261,13 +264,26 @@ async def get_health():
 @app.get("/models")
 async def get_models():
     ollama_ok, models = await check_ollama_health()
-    if "qwen2.5-coder:3b" in models:
-        default_model = "qwen2.5-coder:3b"
-    elif DEFAULT_MODEL in models:
-        default_model = DEFAULT_MODEL
+    default_match = next(
+        (m for m in models if m == DEFAULT_MODEL or m.startswith(f"{DEFAULT_MODEL}:")),
+        None,
+    )
+    fallback_match = next(
+        (m for m in models if m == FALLBACK_MODEL or m.startswith(f"{FALLBACK_MODEL}:")),
+        None,
+    )
+    if default_match:
+        default_model = default_match
+    elif fallback_match:
+        default_model = fallback_match
     else:
         default_model = models[0] if models else DEFAULT_MODEL
-    return {"models": models, "default_model": default_model, "ollama_online": ollama_ok}
+    return {
+        "models": models,
+        "default_model": default_model,
+        "fallback_model": FALLBACK_MODEL,
+        "ollama_online": ollama_ok,
+    }
 
 
 @app.get("/audit")
@@ -281,12 +297,12 @@ async def list_audit_logs(session_id: Optional[str] = None, limit: int = 100):
 
 @app.post("/sessions")
 async def api_create_session(req: CreateSessionRequest):
-    ws = req.workspace_path or DEFAULT_WORKSPACE
+    ws = resolve_configured_workspace(req.workspace_path)
     os.makedirs(ws, exist_ok=True)
     session = create_session(
         name=req.name or "New Session",
         workspace_path=ws,
-        model=req.model or "qwen2.5:7b-instruct-q4_K_M",
+        model=req.model or DEFAULT_MODEL,
         auto_approve_writes=bool(req.auto_approve_writes),
     )
     return session
@@ -312,10 +328,11 @@ async def api_get_session(session_id: str):
 
 @app.patch("/sessions/{session_id}")
 async def api_update_session(session_id: str, req: UpdateSessionRequest):
+    ws = resolve_configured_workspace(req.workspace_path) if req.workspace_path is not None else None
     s = update_session(
         session_id=session_id,
         name=req.name,
-        workspace_path=req.workspace_path,
+        workspace_path=ws,
         model=req.model,
         auto_approve_writes=req.auto_approve_writes,
     )
@@ -389,7 +406,7 @@ async def api_resolve_approval(approval_id: str, req: ApprovalRequest):
 
 @app.get("/files/tree")
 async def api_get_files_tree(workspace_path: Optional[str] = None):
-    ws = workspace_path or DEFAULT_WORKSPACE
+    ws = resolve_configured_workspace(workspace_path)
     if not os.path.isdir(ws):
         return {"tree": []}
 
@@ -426,7 +443,7 @@ async def api_get_files_tree(workspace_path: Optional[str] = None):
 
 @app.get("/files")
 async def api_get_file(path: str, workspace_path: Optional[str] = None):
-    ws = workspace_path or DEFAULT_WORKSPACE
+    ws = resolve_configured_workspace(workspace_path)
     is_safe, full_p, err = resolve_safe_path(ws, path)
     if not is_safe:
         raise HTTPException(status_code=400, detail=err)
@@ -444,7 +461,7 @@ async def api_get_file(path: str, workspace_path: Optional[str] = None):
 
 @app.put("/files")
 async def api_save_file(req: SaveFileRequest):
-    ws = req.workspace_path or DEFAULT_WORKSPACE
+    ws = resolve_configured_workspace(req.workspace_path)
     is_safe, full_p, err = resolve_safe_path(ws, req.path)
     if not is_safe:
         raise HTTPException(status_code=400, detail=err)
@@ -464,7 +481,7 @@ async def api_save_file(req: SaveFileRequest):
         os.makedirs(os.path.dirname(full_p), exist_ok=True)
         with open(full_p, "w", encoding="utf-8") as f:
             f.write(req.content)
-        save_file_backup(req.path, orig_content, req.content)
+        save_file_backup(req.path, orig_content, req.content, workspace_path=ws)
         return {"success": True, "path": req.path}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to save file: {exc}")
@@ -472,12 +489,12 @@ async def api_save_file(req: SaveFileRequest):
 
 @app.post("/files/undo")
 async def api_undo_file(req: UndoFileRequest):
-    ws = req.workspace_path or DEFAULT_WORKSPACE
+    ws = resolve_configured_workspace(req.workspace_path)
     is_safe, full_p, err = resolve_safe_path(ws, req.path)
     if not is_safe:
         raise HTTPException(status_code=400, detail=err)
 
-    backup = get_last_backup(req.path)
+    backup = get_last_backup(req.path, workspace_path=ws)
     if not backup:
         raise HTTPException(status_code=404, detail=f"No backup history found for '{req.path}'.")
 
@@ -496,45 +513,6 @@ async def api_undo_file(req: UndoFileRequest):
 
 
 # ---------------------------------------------------------------------------
-# Internal Endpoints (for n8n workflows)
-# ---------------------------------------------------------------------------
-
-@app.post("/internal/run")
-async def api_internal_run(req: InternalRunRequest):
-    ws = req.workspace_path or DEFAULT_WORKSPACE
-    is_valid, err, args = validate_command(req.command, ws)
-    if not is_valid:
-        return {"success": False, "error": err}
-
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            cwd=ws,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60.0)
-        return {
-            "success": proc.returncode == 0,
-            "returncode": proc.returncode,
-            "stdout": stdout.decode("utf-8", errors="replace"),
-            "stderr": stderr.decode("utf-8", errors="replace"),
-        }
-    except Exception as exc:
-        return {"success": False, "error": str(exc)}
-
-
-@app.post("/internal/llm")
-async def api_internal_llm(req: InternalLlmRequest):
-    summary = await generate_single(
-        model=req.model or "qwen2.5:7b-instruct-q4_K_M",
-        prompt=req.prompt,
-        system="You are an expert software engineer generating concise commit summaries.",
-    )
-    return {"summary": summary}
-
-
-# ---------------------------------------------------------------------------
 # Project Live Preview & Interactive Runner
 # ---------------------------------------------------------------------------
 
@@ -542,6 +520,12 @@ NO_CACHE_HEADERS = {
     "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
     "Pragma": "no-cache",
     "Expires": "0",
+}
+
+PREVIEW_SANDBOX_HEADERS = {
+    **NO_CACHE_HEADERS,
+    "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-modals",
+    "X-Content-Type-Options": "nosniff",
 }
 
 PREVIEW_RUNTIME_BRIDGE = """<script data-multiagent-bridge="true">
@@ -746,7 +730,7 @@ class WorkspaceRunRequest(BaseModel):
 @app.post("/workspace/run")
 async def api_workspace_run(req: WorkspaceRunRequest):
     """Run a detected or specified Python/Node script inside the workspace sandbox for live demo output."""
-    ws = req.workspace_path or DEFAULT_WORKSPACE
+    ws = resolve_configured_workspace(req.workspace_path)
     cmd = (req.command or "").strip()
     if not cmd:
         if req.entry:
@@ -780,7 +764,7 @@ async def api_workspace_run(req: WorkspaceRunRequest):
 @app.get("/preview/info")
 async def preview_project_info(workspace_path: Optional[str] = None):
     """Return detected project type, entry point, preview URL, and validation status."""
-    ws = workspace_path or DEFAULT_WORKSPACE
+    ws = resolve_configured_workspace(workspace_path)
     return detect_workspace_preview(ws)
 
 
@@ -795,7 +779,7 @@ async def preview_project_index():
             with open(full_p, "r", encoding="utf-8", errors="replace") as f:
                 raw_html = f.read()
             rendered = _prepare_preview_html(raw_html, entry_rel, DEFAULT_WORKSPACE)
-            return HTMLResponse(content=rendered, headers=NO_CACHE_HEADERS)
+            return HTMLResponse(content=rendered, headers=PREVIEW_SANDBOX_HEADERS)
 
     files = info.get("files", [])
     items_html = "".join(
@@ -834,7 +818,7 @@ async def preview_project_index():
     </div>
 </body>
 </html>"""
-    return HTMLResponse(content=html_content, headers=NO_CACHE_HEADERS)
+    return HTMLResponse(content=html_content, headers=PREVIEW_SANDBOX_HEADERS)
 
 
 @app.get("/preview/{file_path:path}")
@@ -862,7 +846,7 @@ async def preview_project_asset(file_path: str):
         with open(full_p, "r", encoding="utf-8", errors="replace") as f:
             raw_html = f.read()
         rendered = _prepare_preview_html(raw_html, clean_rel, DEFAULT_WORKSPACE)
-        return HTMLResponse(content=rendered, headers=NO_CACHE_HEADERS)
+        return HTMLResponse(content=rendered, headers=PREVIEW_SANDBOX_HEADERS)
 
     mime_type, _ = mimetypes.guess_type(full_p)
     if ext == ".js" or ext == ".mjs":
@@ -872,7 +856,7 @@ async def preview_project_asset(file_path: str):
     elif ext == ".svg":
         mime_type = "image/svg+xml"
 
-    return FileResponse(full_p, media_type=mime_type, headers=NO_CACHE_HEADERS)
+    return FileResponse(full_p, media_type=mime_type, headers=PREVIEW_SANDBOX_HEADERS)
 
 
 if __name__ == "__main__":

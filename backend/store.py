@@ -58,6 +58,7 @@ def get_db(db_path: str = DB_FILE) -> sqlite3.Connection:
         );
         CREATE TABLE IF NOT EXISTS backups (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_path TEXT NOT NULL DEFAULT '',
             file_path TEXT NOT NULL,
             original_content TEXT NOT NULL,
             new_content TEXT NOT NULL,
@@ -65,13 +66,28 @@ def get_db(db_path: str = DB_FILE) -> sqlite3.Connection:
         );
         CREATE TABLE IF NOT EXISTS code_index (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_path TEXT NOT NULL DEFAULT '',
             file_path TEXT NOT NULL,
             chunk_index INTEGER NOT NULL,
             content TEXT NOT NULL,
             mtime REAL NOT NULL,
-            UNIQUE(file_path, chunk_index)
+            UNIQUE(workspace_path, file_path, chunk_index)
+        );
+        CREATE TABLE IF NOT EXISTS embeddings_index (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_path TEXT NOT NULL DEFAULT '',
+            file_path TEXT NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            content TEXT NOT NULL,
+            mtime REAL NOT NULL,
+            embedding_json TEXT NOT NULL,
+            UNIQUE(workspace_path, file_path, chunk_index)
         );
         """)
+    with conn:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(backups)").fetchall()]
+        if "workspace_path" not in cols:
+            conn.execute("ALTER TABLE backups ADD COLUMN workspace_path TEXT NOT NULL DEFAULT ''")
     return conn
 
 
@@ -83,12 +99,14 @@ def init_db(db_path: str = DB_FILE) -> None:
 def create_session(
     name: str = "New Session",
     workspace_path: str = "",
-    model: str = "qwen2.5:7b-instruct-q4_K_M",
-    auto_approve_writes: bool = True,
+    model: Optional[str] = None,
+    auto_approve_writes: bool = False,
     db_path: str = DB_FILE,
 ) -> Dict[str, Any]:
     session_id = str(uuid.uuid4())
     now = time.time()
+    if not model:
+        model = os.environ.get("DEFAULT_MODEL", "inkling-2-mini")
     if not workspace_path:
         workspace_path = os.path.abspath(os.environ.get("WORKSPACE_DIR", "./workspace"))
     conn = get_db(db_path)
@@ -316,26 +334,44 @@ def resolve_approval(approval_id: str, status: str, db_path: str = DB_FILE) -> b
     return updated
 
 
-def save_file_backup(file_path: str, original_content: str, new_content: str, db_path: str = DB_FILE) -> None:
+def save_file_backup(
+    file_path: str,
+    original_content: str,
+    new_content: str,
+    db_path: str = DB_FILE,
+    workspace_path: str = "",
+) -> None:
+    ws_norm = os.path.realpath(workspace_path) if workspace_path else ""
     conn = get_db(db_path)
     with conn:
         conn.execute(
             """
-            INSERT INTO backups (file_path, original_content, new_content, created_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO backups (workspace_path, file_path, original_content, new_content, created_at)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (file_path, original_content, new_content, time.time()),
+            (ws_norm, file_path, original_content, new_content, time.time()),
         )
     conn.close()
 
 
-def get_last_backup(file_path: str, db_path: str = DB_FILE) -> Optional[Dict[str, Any]]:
+def get_last_backup(
+    file_path: str,
+    db_path: str = DB_FILE,
+    workspace_path: str = "",
+) -> Optional[Dict[str, Any]]:
     conn = get_db(db_path)
     cur = conn.cursor()
-    cur.execute(
-        "SELECT * FROM backups WHERE file_path = ? ORDER BY id DESC LIMIT 1",
-        (file_path,),
-    )
+    if workspace_path:
+        ws_norm = os.path.realpath(workspace_path)
+        cur.execute(
+            "SELECT * FROM backups WHERE file_path = ? AND workspace_path = ? ORDER BY id DESC LIMIT 1",
+            (file_path, ws_norm),
+        )
+    else:
+        cur.execute(
+            "SELECT * FROM backups WHERE file_path = ? ORDER BY id DESC LIMIT 1",
+            (file_path,),
+        )
     row = cur.fetchone()
     conn.close()
     return dict(row) if row else None
@@ -348,31 +384,130 @@ def delete_last_backup(backup_id: int, db_path: str = DB_FILE) -> None:
     conn.close()
 
 
-def upsert_code_chunks(file_path: str, chunks: List[str], mtime: float, db_path: str = DB_FILE) -> None:
+def upsert_code_chunks(
+    file_path: str,
+    chunks: List[str],
+    mtime: float,
+    db_path: str = DB_FILE,
+    workspace_path: str = "",
+) -> None:
+    ws_norm = os.path.realpath(workspace_path) if workspace_path else ""
     conn = get_db(db_path)
     with conn:
-        conn.execute("DELETE FROM code_index WHERE file_path = ?", (file_path,))
+        conn.execute(
+            "DELETE FROM code_index WHERE workspace_path = ? AND file_path = ?",
+            (ws_norm, file_path),
+        )
         for idx, chunk in enumerate(chunks):
             conn.execute(
                 """
-                INSERT INTO code_index (file_path, chunk_index, content, mtime)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO code_index (workspace_path, file_path, chunk_index, content, mtime)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (file_path, idx, chunk, mtime),
+                (ws_norm, file_path, idx, chunk, mtime),
             )
     conn.close()
 
 
-def search_keyword_index(query: str, limit: int = 10, db_path: str = DB_FILE) -> List[Dict[str, Any]]:
+def get_code_chunks(workspace_path: str = "", db_path: str = DB_FILE) -> List[Dict[str, Any]]:
+    ws_norm = os.path.realpath(workspace_path) if workspace_path else ""
+    conn = get_db(db_path)
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT file_path, chunk_index, content, mtime FROM code_index WHERE workspace_path = ?",
+        (ws_norm,),
+    )
+    rows = cur.fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def upsert_embedding_chunks(
+    workspace_path: str,
+    file_path: str,
+    items: List[Dict[str, Any]],
+    mtime: float,
+    db_path: str = DB_FILE,
+) -> None:
+    ws_norm = os.path.realpath(workspace_path) if workspace_path else ""
+    conn = get_db(db_path)
+    with conn:
+        conn.execute(
+            "DELETE FROM embeddings_index WHERE workspace_path = ? AND file_path = ?",
+            (ws_norm, file_path),
+        )
+        for item in items:
+            conn.execute(
+                """
+                INSERT INTO embeddings_index (workspace_path, file_path, chunk_index, content, mtime, embedding_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ws_norm,
+                    file_path,
+                    int(item["chunk_index"]),
+                    item["content"],
+                    mtime,
+                    json.dumps(item["embedding"]),
+                ),
+            )
+    conn.close()
+
+
+def get_saved_embeddings(workspace_path: str, db_path: str = DB_FILE) -> List[Dict[str, Any]]:
+    ws_norm = os.path.realpath(workspace_path) if workspace_path else ""
+    conn = get_db(db_path)
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT file_path, chunk_index, content, mtime, embedding_json FROM embeddings_index WHERE workspace_path = ?",
+        (ws_norm,),
+    )
+    rows = cur.fetchall()
+    conn.close()
+    result: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["embedding"] = json.loads(d.pop("embedding_json"))
+        except Exception:
+            d["embedding"] = []
+        result.append(d)
+    return result
+
+
+def prune_stale_index_entries(workspace_path: str, active_files: List[str], db_path: str = DB_FILE) -> int:
+    """Remove deleted or renamed files from code_index and embeddings_index."""
+    ws_norm = os.path.realpath(workspace_path) if workspace_path else ""
+    active_set = {f.replace("\\", "/") for f in active_files}
+    conn = get_db(db_path)
+    removed = 0
+    with conn:
+        for table in ("code_index", "embeddings_index"):
+            rows = conn.execute(f"SELECT DISTINCT file_path FROM {table} WHERE workspace_path = ?", (ws_norm,)).fetchall()
+            for r in rows:
+                fp = r["file_path"]
+                if fp not in active_set:
+                    conn.execute(f"DELETE FROM {table} WHERE workspace_path = ? AND file_path = ?", (ws_norm, fp))
+                    removed += 1
+    conn.close()
+    return removed
+
+
+def search_keyword_index(
+    query: str,
+    limit: int = 10,
+    db_path: str = DB_FILE,
+    workspace_path: str = "",
+) -> List[Dict[str, Any]]:
+    ws_norm = os.path.realpath(workspace_path) if workspace_path else ""
     conn = get_db(db_path)
     cur = conn.cursor()
     terms = [t.strip().lower() for t in query.split() if len(t.strip()) > 1]
     if not terms:
         terms = [query.lower()]
     like_clauses = " OR ".join(["LOWER(content) LIKE ?" for _ in terms])
-    params = [f"%{t}%" for t in terms]
-    sql = f"SELECT file_path, chunk_index, content FROM code_index WHERE {like_clauses} LIMIT ?"
-    params.append(limit)
+    params: List[Any] = [ws_norm] + [f"%{t}%" for t in terms] + [limit]
+    sql = f"SELECT file_path, chunk_index, content FROM code_index WHERE workspace_path = ? AND ({like_clauses}) LIMIT ?"
     cur.execute(sql, params)
     rows = cur.fetchall()
     conn.close()
