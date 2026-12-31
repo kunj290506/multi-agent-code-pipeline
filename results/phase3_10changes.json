@@ -1,0 +1,153 @@
+{
+  "model": "qwen2.5:7b-instruct-q4_K_M",
+  "total": 10,
+  "passed": 7,
+  "failed": 3,
+  "failures": [
+    {
+      "id": 5,
+      "file": "clamp.py",
+      "prompt": "Fix clamp() in clamp.py so values above hi are capped at hi.",
+      "passed": false,
+      "status": "failed",
+      "tests_status": "failed",
+      "attempts": 2,
+      "error": "Error: old_text was not found in 'clamp.py'. Make sure to match exact whitespace and characters.",
+      "elapsed_s": 136.08
+    },
+    {
+      "id": 6,
+      "file": "tax.py",
+      "prompt": "Update calc_tax() in tax.py so negative amounts return 0.0.",
+      "passed": false,
+      "status": "failed",
+      "tests_status": "failed",
+      "attempts": 2,
+      "error": "Error: old_text was not found in 'tax.py'. Make sure to match exact whitespace and characters.",
+      "elapsed_s": 131.35
+    },
+    {
+      "id": 10,
+      "file": "temp_conv.py",
+      "prompt": "Fix c_to_f() in temp_conv.py to add 32.0 to convert Celsius to Fahrenheit.",
+      "passed": false,
+      "status": "failed",
+      "tests_status": "failed",
+      "attempts": 2,
+      "error": "Error: old_text was not found in 'temp_conv.py'. Make sure to match exact whitespace and characters.",
+      "elapsed_s": 121.11
+    }
+  ],
+  "results": [
+    {
+      "id": 1,
+      "file": "math_ops.py",
+      "prompt": "Fix add() in math_ops.py so it returns the sum of a and b.",
+      "passed": true,
+      "status": "awaiting_approval",
+      "tests_status": "passed",
+      "attempts": 1,
+      "error": "",
+      "elapsed_s": 74.33
+    },
+    {
+      "id": 2,
+      "file": "discount.py",
+      "prompt": "Fix apply_discount() in discount.py so it subtracts the discount percentage instead of adding it.",
+      "passed": true,
+      "status": "awaiting_approval",
+      "tests_status": "passed",
+      "attempts": 1,
+      "error": "",
+      "elapsed_s": 79.73
+    },
+    {
+      "id": 3,
+      "file": "strings.py",
+      "prompt": "Update slugify() in strings.py so spaces are replaced with hyphens '-'.",
+      "passed": true,
+      "status": "awaiting_approval",
+      "tests_status": "passed",
+      "attempts": 1,
+      "error": "",
+      "elapsed_s": 64.09
+    },
+    {
+      "id": 4,
+      "file": "validator.py",
+      "prompt": "Fix is_even() in validator.py to return True for even integers.",
+      "passed": true,
+      "status": "awaiting_approval",
+      "tests_status": "passed",
+      "attempts": 1,
+      "error": "",
+      "elapsed_s": 69.4
+    },
+    {
+      "id": 5,
+      "file": "clamp.py",
+      "prompt": "Fix clamp() in clamp.py so values above hi are capped at hi.",
+      "passed": false,
+      "status": "failed",
+      "tests_status": "failed",
+      "attempts": 2,
+      "error": "Error: old_text was not found in 'clamp.py'. Make sure to match exact whitespace and characters.",
+      "elapsed_s": 136.08
+    },
+    {
+      "id": 6,
+      "file": "tax.py",
+      "prompt": "Update calc_tax() in tax.py so negative amounts return 0.0.",
+      "passed": false,
+      "status": "failed",
+      "tests_status": "failed",
+      "attempts": 2,
+      "error": "Error: old_text was not found in 'tax.py'. Make sure to match exact whitespace and characters.",
+      "elapsed_s": 131.35
+    },
+    {
+      "id": 7,
+      "file": "paging.py",
+      "prompt": "Fix get_offset() in paging.py for 1-indexed pages (page 1 should have offset 0).",
+      "passed": true,
+      "status": "awaiting_approval",
+      "tests_status": "passed",
+      "attempts": 1,
+      "error": "",
+      "elapsed_s": 85.37
+    },
+    {
+      "id": 8,
+      "file": "greet.py",
+      "prompt": "Update greet() in greet.py to default empty name to 'guest' and end with '!'.",
+      "passed": true,
+      "status": "awaiting_approval",
+      "tests_status": "passed",
+      "attempts": 1,
+      "error": "",
+      "elapsed_s": 50.12
+    },
+    {
+      "id": 9,
+      "file": "avg.py",
+      "prompt": "Fix average() in avg.py so an empty list returns 0.0 instead of raising ZeroDivisionError.",
+      "passed": true,
+      "status": "awaiting_approval",
+      "tests_status": "passed",
+      "attempts": 1,
+      "error": "",
+      "elapsed_s": 41.1
+    },
+    {
+      "id": 10,
+      "file": "temp_conv.py",
+      "prompt": "Fix c_to_f() in temp_conv.py to add 32.0 to convert Celsius to Fahrenheit.",
+      "passed": false,
+      "status": "failed",
+      "tests_status": "failed",
+      "attempts": 2,
+      "error": "Error: old_text was not found in 'temp_conv.py'. Make sure to match exact whitespace and characters.",
+      "elapsed_s": 121.11
+    }
+  ]
+}

@@ -437,7 +437,7 @@ def upsert_code_chunks(
         for idx, chunk in enumerate(chunks):
             conn.execute(
                 """
-                INSERT INTO code_index (workspace_path, file_path, chunk_index, content, mtime)
+                INSERT OR REPLACE INTO code_index (workspace_path, file_path, chunk_index, content, mtime)
                 VALUES (?, ?, ?, ?, ?)
                 """,
                 (ws_norm, file_path, idx, chunk, mtime),
@@ -475,7 +475,7 @@ def upsert_embedding_chunks(
         for item in items:
             conn.execute(
                 """
-                INSERT INTO embeddings_index (workspace_path, file_path, chunk_index, content, mtime, embedding_json)
+                INSERT OR REPLACE INTO embeddings_index (workspace_path, file_path, chunk_index, content, mtime, embedding_json)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (
